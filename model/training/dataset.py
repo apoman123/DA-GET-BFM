@@ -866,8 +866,28 @@ class PhysicsTrajectoryDataset(Dataset):
 
 
 def _pad(values: Sequence[torch.Tensor], joint_count: int, dims: int = 1, fill: float = 0.0) -> torch.Tensor:
-    """Stack tensors whose first ``dims`` dimensions are joints, padding to joint_count."""
+    """Stack joint tensors, using direct stacking when padding is unnecessary.
+
+    Args:
+        values (Sequence[torch.Tensor]): Nonempty tensors of a common dtype and
+            trailing shape; the first dims dimensions index joints.
+        joint_count (int): Padded size, at least the largest joint dimension.
+        dims (int): Number of joint dimensions; defaults to one.
+        fill (float): Value for padded entries; defaults to zero.
+
+    Returns:
+        torch.Tensor: Writable batch tensor with leading batch dimension and
+        each joint dimension padded to joint_count.
+    """
     first = values[0]
+    if all(value.shape[:dims] == (joint_count,) * dims for value in values):
+        return torch.stack(list(values))
+    if dims == 1:
+        result = torch.nn.utils.rnn.pad_sequence(list(values), batch_first=True, padding_value=fill)
+        padding = joint_count - result.shape[1]
+        if padding:
+            result = torch.nn.functional.pad(result, (0, 0) * (result.ndim - 2) + (0, padding), value=fill)
+        return result
     shape = [len(values)] + [joint_count] * dims + list(first.shape[dims:])
     result = torch.full(shape, fill, dtype=first.dtype)
     for row, value in enumerate(values):

@@ -4,8 +4,8 @@
 #SBATCH --partition=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=12
-#SBATCH --gpus-per-node=1
+#SBATCH --cpus-per-task=8
+#SBATCH --gpus-per-node=4
 #SBATCH --mem=96G
 #SBATCH --time=48:00:00
 #SBATCH --output=pretrain/logs/%x-%j.out
@@ -22,7 +22,10 @@ DATA_ROOT="${DATA_ROOT:-$PROJECT_ROOT/data}"
 PRETRAIN_CONFIG="${PRETRAIN_CONFIG:-$PROJECT_ROOT/configs/pretraining/selected_large.json}"
 export HF_HOME="${HF_HOME:-$DATA_ROOT/.hf-cache}"
 export HF_HUB_DISABLE_TELEMETRY=1
-export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
+# DataLoader workers supply batch parallelism; avoid competing BLAS thread pools.
+export OMP_NUM_THREADS="${PRETRAIN_CPU_THREADS:-1}"
+export MKL_NUM_THREADS="${PRETRAIN_CPU_THREADS:-1}"
+export OPENBLAS_NUM_THREADS="${PRETRAIN_CPU_THREADS:-1}"
 
 test -f "$PRETRAIN_CONFIG" || {
     echo "Missing pretraining config: $PRETRAIN_CONFIG" >&2

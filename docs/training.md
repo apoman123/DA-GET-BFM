@@ -715,6 +715,61 @@ useful without extra flags:
 
 ### Data config
 
+For GPU input throughput, the selected large run config uses eight DataLoader
+workers, pinned memory, persistent workers, four prefetched batches per worker,
+and Accelerate's nonblocking device transfers. Persistent workers avoid
+restarting processes at epoch boundaries. The prefetch queue can hold up to
+32 batches per training process, so reduce `dataloader_prefetch_factor` to 2
+if host RAM or shared memory is constrained. More GPUs multiply this cost.
+These options improve overlap but do not eliminate CPU work in the physics
+collator or shared-filesystem latency.
+
+Both pretraining shell scripts default OpenMP, MKL, and OpenBLAS to one thread
+per process, controlled by `PRETRAIN_CPU_THREADS`. Eight worker processes on
+12 allocated cores should not each start a 12-thread BLAS pool. Allocate CPU
+cores for all GPU processes when using distributed training.
+
+The trainer accumulates detached per-task losses on the device and copies
+them to the host together at logging intervals. This avoids the former
+per-task Python scalar conversions on every batch. Loss formulas and logged
+batch-mean reductions are unchanged. Validate throughput with training
+samples/second over several logging intervals on the same data, batch size,
+precision, and GPU count; GPU utilization alone is insufficient.
+
+Loss reductions use fixed-shape masks instead of boolean row selection or
+Python tests of GPU tensors. This avoids device-to-host synchronization in
+the per-task means, floating-base supervision, operator losses, and physics
+masking. Enabled mask heads and base predictions are also evaluated with empty
+supervision masks, contributing differentiable zero losses. Such heads can
+receive zero gradients instead of no gradients, so optimizer weight decay can
+still update them. The mathematical loss reductions are unchanged.
+
+Arrow reads cache chunk boundaries and list offsets in each worker. Only the
+requested frame values are copied; this does not load whole episodes into RAM
+or change the cache format. Joint padding uses native PyTorch stacking or
+sequence padding where possible.
+
+To inspect a real run, temporarily add `"profile_steps": 10` to its training
+JSON (or use `--profile_steps 10` with CLI arguments). The profiler skips one
+optimizer step, warms up for one, and captures the next ten, including all
+gradient-accumulation microbatches and DataLoader waits. It then stops recording
+while training continues. Set the option to zero or remove it for normal
+throughput measurements; profiling adds overhead. Each distributed rank writes:
+
+```text
+<output_dir>/profiler/rank-<rank>/trace.json
+<output_dir>/profiler/rank-<rank>/operators.txt
+```
+
+Open `trace.json` in Perfetto or Chrome tracing. Long
+`enumerate(DataLoader)` spans with an empty GPU timeline indicate that input
+loading is holding up training; these spans alone do not distinguish CPU
+collation from storage waits. Compare disk activity and CPU utilization during
+those spans. Device copy spans show transfer costs; `aten::nonzero` and
+`aten::_local_scalar_dense` can expose synchronization in the model. Initial
+cache preprocessing runs on the CPU before GPU training begins. Evaluation
+and checkpoint writes can also cause periodic utilization dips.
+
 A data config is JSON. Relative paths start from the config file.
 
 ```json

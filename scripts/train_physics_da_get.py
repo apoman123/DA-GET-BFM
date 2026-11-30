@@ -52,6 +52,7 @@ from model.pretraining import (  # noqa: E402
     DaGetPhysicsPretrainingConfig,
 )
 from model.training import PhysicsPretrainingTrainer, build_physics_datasets  # noqa: E402
+from model.training.profiling import PretrainingProfiler  # noqa: E402
 from model.training.sampling import sample_groups, temperature_weights  # noqa: E402
 
 
@@ -153,7 +154,17 @@ class ModelArguments:
 
 @dataclass
 class DataArguments:
-    """Data settings."""
+    """Configure data preparation and optional throughput diagnostics.
+
+    Attributes:
+        data_config (str): Path to the JSON trajectory-source configuration.
+        cache_dir (str | None): Optional processed-data cache directory override.
+        rebuild_cache (bool): Recompute cached physics features and labels.
+        preprocess_workers (int | None): Optional preprocessing process count;
+            defaults to half the available CPU cores, capped at 16.
+        profile_steps (int): Active optimizer steps to profile after two setup
+            steps; zero disables profiling. Must be nonnegative.
+    """
 
     data_config: str = field(metadata={"help": "JSON data config (see configs/data)."})
     cache_dir: str | None = field(default=None, metadata={"help": "Processed-data cache directory."})
@@ -161,6 +172,10 @@ class DataArguments:
     preprocess_workers: int | None = field(
         default=None,
         metadata={"help": "Processes that build the cache (default: half the cores, at most 16; 1 for none)."},
+    )
+    profile_steps: int = field(
+        default=0,
+        metadata={"help": "Record CPU/CUDA traces for N optimizer steps after two setup steps; 0 disables profiling."},
     )
 
 
@@ -230,6 +245,8 @@ def main() -> None:
         model_args, data_args, training_args = parser.parse_json_file(sys.argv[1])
     else:
         model_args, data_args, training_args = parser.parse_args_into_dataclasses()
+    if data_args.profile_steps < 0:
+        raise ValueError("profile_steps must be nonnegative")
     # The batch is a dict of padded tensors from our collator; keep every key,
     # and report only losses during evaluation.
     training_args.remove_unused_columns = False
@@ -305,6 +322,7 @@ def main() -> None:
         eval_dataset=datasets.eval,
         data_collator=datasets.collator(),
         sample_weights=weights,
+        callbacks=[PretrainingProfiler(data_args.profile_steps)] if data_args.profile_steps else None,
     )
     if "tensorboard" in training_args.report_to:
         print(f"TensorBoard: uv run tensorboard --logdir {training_args.output_dir}")

@@ -22,5 +22,9 @@
   "bf16": false,
   "preprocess_workers": 12,
   "dataloader_num_workers": 8,
+  "dataloader_persistent_workers": true,
+  "dataloader_prefetch_factor": 4,
+  "dataloader_pin_memory": true,
+  "accelerator_config": {"non_blocking": true},
   "num_train_epochs": 20
 }

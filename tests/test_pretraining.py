@@ -639,6 +639,32 @@ print('processed', len(result.train.episodes) + len(result.eval.episodes))
         self.assertIn("eval_loss_motor", metrics)
         self.assertTrue(np.isfinite(metrics["eval_loss"]))
 
+    def test_component_logging_defers_scalar_conversion(self) -> None:
+        """Accumulate detached tensors and preserve means without scalar reads.
+
+        Returns:
+            None: Checks that compute_loss does not call Tensor.__float__,
+            sums retain no gradient graph, and logging emits the expected means.
+        """
+        with tempfile.TemporaryDirectory() as folder:
+            trainer = PhysicsPretrainingTrainer(
+                model=self.model(),
+                args=TrainingArguments(output_dir=folder, use_cpu=True, report_to=[]),
+            )
+            component = torch.tensor(2.0, requires_grad=True)
+            output = mock.Mock(loss=component, loss_components={"fk": component})
+            model = mock.Mock(training=True, return_value=output)
+            with mock.patch.object(torch.Tensor, "__float__", side_effect=AssertionError("scalar sync")):
+                trainer.compute_loss(model, {})
+                trainer.compute_loss(model, {})
+            total = trainer._component_sums["train"]["fk"]
+            self.assertFalse(total.requires_grad)
+            torch.testing.assert_close(total, torch.tensor(4.0))
+            logs = {"loss": 2.0}
+            trainer.log(logs)
+            self.assertEqual(logs["loss_fk"], 2.0)
+            self.assertEqual(trainer._component_sums["train"], {})
+
 
     def test_gradient_accumulation_steps_on_the_mean_of_the_micro_batches(self) -> None:
         """With ``gradient_accumulation_steps`` 2, one SGD step uses the mean gradient of both micro-batches.

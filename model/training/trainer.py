@@ -14,7 +14,6 @@ References:
 
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Any
 
 import torch
@@ -45,9 +44,9 @@ class PhysicsPretrainingTrainer(Trainer):
         """
         super().__init__(*args, **kwargs)
         self.sample_weights = sample_weights
-        self._component_sums: dict[str, dict[str, float]] = {
-            "train": defaultdict(float),
-            "eval": defaultdict(float),
+        self._component_sums: dict[str, dict[str, torch.Tensor]] = {
+            "train": {},
+            "eval": {},
         }
         self._component_counts = {"train": 0, "eval": 0}
 
@@ -65,23 +64,49 @@ class PhysicsPretrainingTrainer(Trainer):
         return_outputs: bool = False,
         num_items_in_batch: torch.Tensor | int | None = None,
     ):
-        """Run the model and record its per-task losses."""
+        """Compute loss and accumulate detached components on their device.
+
+        Args:
+            model (torch.nn.Module): Model returning loss and loss_components.
+            inputs (dict[str, Any]): Collated input batch.
+            return_outputs (bool): Whether to return the model output too.
+            num_items_in_batch (torch.Tensor | int | None): Optional Trainer
+                item count; component logging retains its batch-mean reduction.
+
+        Returns:
+            torch.Tensor | tuple: Differentiable loss, optionally with output.
+            Logging sums retain no autograd graph or per-batch host copies.
+        """
         outputs = model(**inputs)
         phase = "train" if model.training else "eval"
         for name, value in (outputs.loss_components or {}).items():
-            self._component_sums[phase][name] += float(value)
+            sums = self._component_sums[phase]
+            detached = value.detach()
+            sums[name] = sums[name] + detached if name in sums else detached.clone()
         self._component_counts[phase] += 1
         return (outputs.loss, outputs) if return_outputs else outputs.loss
 
     def log(self, logs: dict[str, float], start_time: float | None = None) -> None:
-        """Add the mean task losses since the last log, then log."""
+        """Copy accumulated component means to the host only when logging.
+
+        Args:
+            logs (dict[str, float]): Metrics updated with batch-mean components.
+            start_time (float | None): Optional Trainer timing origin.
+
+        Returns:
+            None: Emits metrics through Trainer and clears phase accumulators.
+            Components are copied together to avoid one CUDA sync per task.
+        """
         phase, prefix = ("eval", "eval_loss_") if "eval_loss" in logs else ("train", "loss_")
         if phase == "train" and "loss" not in logs:
             return super().log(logs, start_time)
         count = self._component_counts[phase]
         if count:
-            for name, total in self._component_sums[phase].items():
-                logs[f"{prefix}{name}"] = round(total / count, 6)
-        self._component_sums[phase] = defaultdict(float)
+            components = self._component_sums[phase]
+            if components:
+                means = (torch.stack(list(components.values())) / count).cpu().tolist()
+                for name, value in zip(components, means):
+                    logs[f"{prefix}{name}"] = round(value, 6)
+        self._component_sums[phase] = {}
         self._component_counts[phase] = 0
         return super().log(logs, start_time)

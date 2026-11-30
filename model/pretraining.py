@@ -346,17 +346,16 @@ def masked_joint_mean(
 
     Returns:
         torch.Tensor: Scalar; zero (with gradient) when nothing is valid.
+        Reductions keep fixed shapes and do not read device scalars on the host.
     """
     mask = mask.to(values.dtype)
     counts = mask.sum(dim=1)
     per_sample = (values * mask).sum(dim=1) / counts.clamp_min(1)
-    valid = counts > 0
-    if not torch.any(valid):
-        return values.sum() * 0
+    valid = (counts > 0).to(values.dtype)
     if weights is None:
-        return per_sample[valid].mean()
-    weights = weights.to(values.dtype)[valid]
-    return (per_sample[valid] * weights).sum() / weights.sum().clamp_min(1e-12)
+        return (per_sample * valid).sum() / valid.sum().clamp_min(1)
+    weights = weights.to(values.dtype) * valid
+    return (per_sample * weights).sum() / weights.sum().clamp_min(1e-12)
 
 
 class GraphActionMixer(nn.Module):
@@ -687,7 +686,16 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
         )
 
     def _physics_token_mask(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor] | None:
-        """Draw masked physics tokens in training (E3), never all joints of a robot."""
+        """Draw physics masks without masking every joint or reading GPU scalars.
+
+        Args:
+            batch (dict[str, torch.Tensor]): Encoder inputs with boolean
+                ``joint_mask`` of shape ``[B, J]`` and physics features.
+
+        Returns:
+            dict[str, torch.Tensor] | None: Boolean ``[B, J]`` masks per group
+            during training; None when masking is disabled or during evaluation.
+        """
         if self.mask_heads is None or not self.training or "rigid_body_features" not in batch:
             return None
         mask = batch["joint_mask"]
@@ -697,7 +705,8 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             # Keep at least one token of the group visible per robot.
             full = draw.sum(1) >= mask.sum(1)
             first = mask.float().argmax(1)
-            draw[full, first[full]] = False
+            visible = draw.gather(1, first[:, None]) & ~full[:, None]
+            draw.scatter_(1, first[:, None], visible)
             chosen[group] = draw
         return chosen
 
@@ -717,19 +726,26 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             "actuator": encoder.physics_tokenizers["actuator"].scaled(batch["actuator_features"], units["actuator"]),
         }
 
-    def _acceleration_loss(self, error: torch.Tensor, mask: torch.Tensor, mass_matrix: torch.Tensor,
+    def _acceleration_loss(self, error: torch.Tensor, mask: torch.Tensor, mass_matrix: torch.Tensor | None,
                            weights: torch.Tensor | None = None) -> torch.Tensor:
-        """Average a normalized acceleration error with the configured metric."""
+        """Reduce acceleration errors with fixed shapes on the current device.
+
+        Args:
+            error (torch.Tensor): Normalized acceleration errors ``[B, J]``.
+            mask (torch.Tensor): Boolean validity mask ``[B, J]``.
+            mass_matrix (torch.Tensor | None): Mass matrices ``[B, J, J]``;
+                required for the mass metric, optional for Euclidean error.
+            weights (torch.Tensor | None): Optional nonnegative ``[B]`` weights.
+
+        Returns:
+            torch.Tensor: Scalar mean over valid samples; differentiable zero
+            when no sample is valid.
+        """
         if self.config.acceleration_metric == "euclidean":
             return masked_joint_mean(error.pow(2), mask, weights)
         per_sample = gauss_metric_error(error, mass_matrix, mask, self.config.epsilon)
         valid = mask.any(1)
-        if not torch.any(valid):
-            return error.sum() * 0
-        if weights is None:
-            return per_sample[valid].mean()
-        weights = weights.to(error.dtype)[valid]
-        return (per_sample[valid] * weights).sum() / weights.sum().clamp_min(1e-12)
+        return masked_joint_mean(per_sample[:, None], valid[:, None], weights)
 
     def forward(self, **batch: torch.Tensor) -> DaGetPhysicsPretrainingOutput:
         """Encode a batch and compute every auxiliary loss with labels present.
@@ -740,6 +756,8 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
 
         Returns:
             DaGetPhysicsPretrainingOutput: Loss, components, embeddings, predictions.
+            Base predictions and enabled mask losses are also emitted for empty
+            supervision masks, with differentiable zero loss contributions.
         """
         config = self.config
         eps = config.epsilon
@@ -799,7 +817,7 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             losses["fd"] = self._acceleration_loss(
                 normalized_acceleration - batch["fd_target"], batch["fd_mask"], row_mass, batch.get("torque_label_weight")
             )
-            if "fd_base_target" in batch and bool(batch["fd_base_mask"].any()):
+            if "fd_base_target" in batch:
                 # Floating base: the generalized acceleration also has the base
                 # linear and angular acceleration (normalized per robot).
                 predictions["fd_base_acceleration"] = base_prediction
@@ -849,7 +867,7 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             predictions["response_acceleration"] = response
             loss = self._acceleration_loss(response - batch["response_target"], batch["response_mask"], mass_matrix)
             base_mask = batch["response_base_mask"].to(response.dtype)
-            if bool(batch["response_base_mask"].any()):
+            if "response_base_target" in batch:
                 predictions["response_base_acceleration"] = base_prediction
                 base_error = (base_prediction - batch["response_base_target"]).pow(2).mean(-1)
                 base_loss = (base_error * base_mask).sum() / base_mask.sum().clamp_min(1)
@@ -942,15 +960,14 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
 
         if token_mask is not None:
             targets = self._mask_targets(batch)
-            total, count = embeddings.new_zeros(()), 0
+            total = embeddings.new_zeros(())
+            count = embeddings.new_zeros(())
             for group in MASKABLE_GROUPS:
                 chosen = token_mask[group]
-                if bool(chosen.any()):
-                    error = (self.mask_heads[group](embeddings) - targets[group]).pow(2).mean(-1)
-                    total = total + masked_joint_mean(error, chosen)
-                    count += 1
-            if count:
-                losses["mask"] = total / count
+                error = (self.mask_heads[group](embeddings) - targets[group]).pow(2).mean(-1)
+                total = total + masked_joint_mean(error, chosen)
+                count = count + chosen.any().to(embeddings.dtype)
+            losses["mask"] = total / count.clamp_min(1)
 
         loss = None
         if losses:
@@ -1016,8 +1033,24 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
         u = (interface["inverse"] @ y[..., None]).squeeze(-1)
         return u * references[:, 6:] / (batch["response_torque_scale"] + self.config.epsilon)
 
-    def _operator_losses(self, batch, interface, units) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the relative Frobenius errors of ``G_tilde`` and of ``G K G = G``."""
+    def _operator_losses(
+        self,
+        batch: dict[str, torch.Tensor],
+        interface: dict[str, torch.Tensor],
+        units: tuple[torch.Tensor, torch.Tensor],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Reduce relative operator errors without selecting dynamic GPU rows.
+
+        Args:
+            batch (dict[str, torch.Tensor]): Response operators and validity masks.
+            interface (dict[str, torch.Tensor]): Predicted operator and inverse.
+            units (tuple[torch.Tensor, torch.Tensor]): Per-DoF references
+                ``[B, 6 + J]`` and per-robot scales ``[B]``.
+
+        Returns:
+            tuple[torch.Tensor, torch.Tensor]: Scalar relative Frobenius errors
+            of the operator and ``G K G = G``; differentiable zeros without labels.
+        """
         references, scale = units
         operator = batch["response_operator"]
         target = operator * references[:, :, None] * references[:, None, 6:] / scale[:, None, None]
@@ -1028,15 +1061,15 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
         entry_mask = (rows_valid[:, :, None] & joint_mask[:, None, :]).to(target.dtype)
         valid = batch["response_mask"].any(1)
         predicted = interface["operator"]
-        if not torch.any(valid):
-            zero = predicted.sum() * 0
-            return zero, zero
         denominator = (target.pow(2) * entry_mask).sum((-1, -2)).clamp_min(self.config.epsilon)
         operator_error = ((predicted - target).pow(2) * entry_mask).sum((-1, -2)) / denominator
         product = predicted @ interface["inverse"] @ predicted
         own = (predicted.pow(2) * entry_mask).sum((-1, -2)).clamp_min(self.config.epsilon)
         consistency = ((product - predicted).pow(2) * entry_mask).sum((-1, -2)) / own
-        return operator_error[valid].mean(), consistency[valid].mean()
+        return (
+            masked_joint_mean(operator_error[:, None], valid[:, None]),
+            masked_joint_mean(consistency[:, None], valid[:, None]),
+        )
 
     def _effect_rollout(self, batch, interface, units, rows) -> torch.Tensor | None:
         """Displacement and orientation of joint frames after a one-step rollout ([H], B1).

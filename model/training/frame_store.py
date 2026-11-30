@@ -293,15 +293,83 @@ class _Shards:
     They are mapped when the entry is opened, so a view keeps working if the cache folder
     is removed later (on POSIX systems); after pickling (a DataLoader worker started with
     ``spawn``) they are mapped again on first use.
+
+    Attributes:
+        path (Path): Directory containing the memory-mapped Arrow shards.
+        count (int): Number of shard files.
+        _tables (list | None): Lazily mapped PyArrow tables.
+        _columns (dict): Per-(shard, key) chunk boundaries and pairs of list
+            offsets and Arrow value arrays. Only metadata is cached; frame
+            values remain memory-mapped until a requested range is copied.
     """
 
     def __init__(self, path: Path, count: int) -> None:
+        """Map the cache and initialize a process-local column metadata cache.
+
+        Args:
+            path (Path): Existing processed-episode directory.
+            count (int): Nonnegative number of Arrow shard files.
+
+        Returns:
+            None: Maps shards when count is positive without copying frames.
+
+        Raises:
+            OSError: A shard cannot be opened.
+        """
         self.path, self.count = path, count
         self._tables: list | None = None
+        self._columns: dict[tuple[int, str], tuple[np.ndarray, list[tuple[np.ndarray, Any]]]] = {}
         self.table(0) if count else None
 
     def __getstate__(self) -> dict[str, Any]:
-        return {"path": self.path, "count": self.count, "_tables": None}
+        """Exclude mapped data and column views from worker serialization.
+
+        Returns:
+            dict[str, Any]: Path and count with empty process-local caches;
+            spawned workers reopen the files on their first read.
+        """
+        return {"path": self.path, "count": self.count, "_tables": None, "_columns": {}}
+
+    def read_column(self, shard: int, key: str, start: int, stop: int) -> np.ndarray:
+        """Copy a column's flattened frame range using cached list offsets.
+
+        Args:
+            shard (int): Zero-based shard index.
+            key (str): Name of an existing list column.
+            start (int): First row, inclusive; within the shard.
+            stop (int): Last row, exclusive; start <= stop <= shard row count.
+
+        Returns:
+            np.ndarray: Writable, independently owned flat values of the
+            requested rows. Handles ranges spanning Arrow record batches and
+            variable list widths without materializing the whole column.
+
+        Raises:
+            KeyError: The column is missing.
+            OSError: A shard cannot be opened.
+        """
+        identity = (shard, key)
+        if identity not in self._columns:
+            chunks = self.table(shard).column(key).chunks
+            ends = np.cumsum([len(chunk) for chunk in chunks])
+            views = [(chunk.offsets.to_numpy(), chunk.values) for chunk in chunks]
+            self._columns[identity] = (ends, views)
+        ends, views = self._columns[identity]
+        first = int(np.searchsorted(ends, start, side="right"))
+        pieces = []
+        position = start
+        while position < stop:
+            origin = int(ends[first - 1]) if first else 0
+            limit = min(stop, int(ends[first]))
+            offsets, values = views[first]
+            begin, end = int(offsets[position - origin]), int(offsets[limit - origin])
+            pieces.append(values.slice(begin, end - begin).to_numpy(zero_copy_only=False))
+            position = limit
+            first += 1
+        if not pieces:
+            # Preserve the column dtype for an empty frame range.
+            return np.array(views[0][1].slice(0, 0).to_numpy(zero_copy_only=False), copy=True)
+        return np.array(pieces[0], copy=True) if len(pieces) == 1 else np.concatenate(pieces)
 
     def table(self, shard: int):
         """Return the PyArrow table of one shard."""
@@ -431,15 +499,28 @@ class ProcessedEpisodes(Sequence):
         return self._read(index, start, stop, keys)
 
     def _read(self, index: int, start: int, stop: int, keys: Sequence[str]) -> dict[str, torch.Tensor]:
+        """Read requested frame tensors without repeatedly flattening Arrow lists.
+
+        Args:
+            index (int): Episode index in this view.
+            start (int): First episode frame, inclusive.
+            stop (int): Last episode frame, exclusive.
+            keys (Sequence[str]): Existing per-frame tensor keys.
+
+        Returns:
+            dict[str, torch.Tensor]: Independently writable tensors with shape
+            ``[stop - start, *stored_shape]`` and each column's stored dtype.
+
+        Raises:
+            KeyError: A requested key is not in the episode layout.
+            OSError: A shard cannot be opened.
+        """
         meta, layout = self._meta(index), self._layout(index)
-        table = self._shards.table(meta["shard"])
         count = stop - start
         output = {}
         for key in keys:
             entry = layout[key]
-            column = table.column(key).slice(meta["row"] + start, count)
-            values = (column.chunk(0) if column.num_chunks == 1 else column.combine_chunks()).flatten()
-            array = np.array(values.to_numpy(zero_copy_only=False), copy=True)
+            array = self._shards.read_column(meta["shard"], key, meta["row"] + start, meta["row"] + stop)
             output[key] = torch.from_numpy(array).to(_TORCH_TYPES[entry["dtype"]]).reshape(count, *entry["shape"])
         return output
 

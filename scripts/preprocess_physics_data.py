@@ -85,6 +85,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         online_preprocessing=config.get("online_preprocessing", False),
         online_cache_mb=config.get("online_cache_mb", 256),
         online_window_frames=window_frames,
+        subset_config=config.get("subset_config"),
     )
     print(
         f"Preprocessing ready: {len(datasets.records)} embodiments, "

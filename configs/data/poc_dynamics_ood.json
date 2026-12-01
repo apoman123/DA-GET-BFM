@@ -1,0 +1,95 @@
+{
+  "history_size": 25,
+  "joint_features": "da_get_zero",
+  "eval_fraction": 0.05,
+  "seed": 0,
+  "control_dt": 0.02,
+  "target_normalization": "physics",
+  "dimensionless_inputs": true,
+  "group_variants": true,
+  "sampling_alpha": null,
+  "_comment": [
+    "EVALUATION ONLY: do not append these sources to pretraining data.",
+    "Unseen morphology seeds and topology shifts for cross-embodiment dynamics/physics PoC; no downstream control tasks.",
+    "Each source has eight robots and three 300-frame episodes; generated with MuJoCo.",
+    "Disable spec_noise for this clean-description evaluation; use the same evaluation config for all baselines."
+  ],
+  "sources": [
+    {
+      "type": "procedural",
+      "name": "poc_unseen_quadruped",
+      "family": "quadruped",
+      "count": 8,
+      "seed": 10000,
+      "simulator": "mujoco",
+      "ranges": {
+        "knee_joints": [
+          1
+        ],
+        "foot_scale": [
+          1.0
+        ]
+      },
+      "randomized_embodiments": 0,
+      "episodes_per_embodiment": 3,
+      "steps": 300
+    },
+    {
+      "type": "procedural",
+      "name": "poc_unseen_humanoid",
+      "family": "humanoid",
+      "count": 8,
+      "seed": 20000,
+      "simulator": "mujoco",
+      "ranges": {
+        "knee_joints": [
+          1
+        ],
+        "foot_scale": [
+          1.0
+        ]
+      },
+      "randomized_embodiments": 0,
+      "episodes_per_embodiment": 3,
+      "steps": 300
+    },
+    {
+      "type": "procedural",
+      "name": "poc_topology_quadruped",
+      "family": "quadruped",
+      "count": 8,
+      "seed": 30000,
+      "simulator": "mujoco",
+      "ranges": {
+        "knee_joints": [
+          2
+        ],
+        "foot_scale": [
+          1.0
+        ]
+      },
+      "randomized_embodiments": 0,
+      "episodes_per_embodiment": 3,
+      "steps": 300
+    },
+    {
+      "type": "procedural",
+      "name": "poc_topology_humanoid",
+      "family": "humanoid",
+      "count": 8,
+      "seed": 40000,
+      "simulator": "mujoco",
+      "ranges": {
+        "knee_joints": [
+          2
+        ],
+        "foot_scale": [
+          1.0
+        ]
+      },
+      "randomized_embodiments": 0,
+      "episodes_per_embodiment": 3,
+      "steps": 300
+    }
+  ]
+}

@@ -159,6 +159,10 @@ class DataArguments:
     Attributes:
         data_config (str): Path to the JSON trajectory-source configuration.
         cache_dir (str | None): Optional processed-data cache directory override.
+        subset_config (str | None): Optional versioned PoC episode-selection JSON.
+            Reuses the full cache and preserves existing train/eval partitions.
+        require_cuda (bool): Optional fail-fast check before data preparation;
+            rejects CPU fallback when True. Defaults to False for CPU workflows.
         rebuild_cache (bool): Recompute cached physics features and labels.
         preprocess_workers (int | None): Optional preprocessing process count;
             defaults to half the available CPU cores, capped at 16.
@@ -179,6 +183,8 @@ class DataArguments:
 
     data_config: str = field(metadata={"help": "JSON data config (see configs/data)."})
     cache_dir: str | None = field(default=None, metadata={"help": "Processed-data cache directory."})
+    subset_config: str | None = field(default=None, metadata={"help": "Optional PoC whole-episode subset JSON."})
+    require_cuda: bool = field(default=False, metadata={"help": "Fail before data preparation if CUDA is not selected."})
     rebuild_cache: bool = field(default=False, metadata={"help": "Recompute features and labels."})
     online_preprocessing: bool = field(
         default=False, metadata={"help": "Compute physics on demand from compact trajectory inputs."},
@@ -287,12 +293,19 @@ def main() -> None:
 
     Raises:
         ValueError: The data or model configuration is invalid.
+        RuntimeError: require_cuda is true but Trainer selected a non-CUDA device.
     """
     parser = HfArgumentParser((ModelArguments, DataArguments, PretrainingArguments))
     if len(sys.argv) == 2 and sys.argv[1].endswith(".json"):
         model_args, data_args, training_args = parser.parse_json_file(sys.argv[1])
     else:
         model_args, data_args, training_args = parser.parse_args_into_dataclasses()
+    if data_args.require_cuda and training_args.device.type != "cuda":
+        raise RuntimeError(
+            "require_cuda=true but Trainer selected a non-CUDA device. "
+            "Check the Slurm GPU allocation, CUDA-enabled PyTorch, driver, "
+            "CUDA_VISIBLE_DEVICES, and use_cpu setting before loading data."
+        )
     if data_args.profile_steps < 0:
         raise ValueError("profile_steps must be nonnegative")
     window_frames = data_args.online_window_frames
@@ -324,7 +337,18 @@ def main() -> None:
             online_preprocessing=data_args.online_preprocessing,
             online_cache_mb=data_args.online_cache_mb,
             online_window_frames=window_frames,
+            subset_config=data_args.subset_config,
         )
+    if datasets.subset_report is not None:
+        subset_report = datasets.subset_report
+        if training_args.should_save:
+            output = Path(training_args.output_dir)
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "subset_manifest.json").write_text(
+                json.dumps(subset_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+        print("PoC subset: whole episodes selected within original train/eval splits; "
+              "see subset_manifest.json for record coverage and episode IDs.", flush=True)
     if datasets.eval is None:
         training_args.eval_strategy = IntervalStrategy.NO
     print(

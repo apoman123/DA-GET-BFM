@@ -287,8 +287,13 @@ def test_offline_compiled_ddp_smoke(online_case: tuple[Path, dict]) -> None:
     cache = root / "ddp-cache"
     build_physics_datasets(data_path, cache, workers=1)
     output = root / "ddp-output"
+    subset = root / "ddp-subset.json"
+    subset.write_text(
+        json.dumps({"version": 1, "train": {"max_episodes_per_embodiment": 1}})
+    )
     config = dict(
         data_config=str(data_path),
+        subset_config=str(subset),
         cache_dir=str(cache),
         output_dir=str(output),
         preset="tiny",
@@ -331,6 +336,9 @@ def test_offline_compiled_ddp_smoke(online_case: tuple[Path, dict]) -> None:
     (root / "ddp-transcript.log").write_text(result.stdout + result.stderr)
     assert result.returncode == 0, result.stdout + result.stderr
     assert len(list(output.glob("rank-*-passed.json"))) == 2
+    assert json.loads((output / "subset_manifest.json").read_text())["train"][
+        "coverage_preserved"
+    ]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires a CUDA device")

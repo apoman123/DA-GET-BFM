@@ -313,6 +313,7 @@ class PhysicsDatasets:
         feature_config (JointFeatureConfig): Observation hardware features.
         settings (CollatorSettings): Label weights and response sampling.
         sampling (dict): ``sampling_alpha`` and ``sampling_group`` of the config.
+        subset_report (dict | None): Optional selection/provenance manifest for a PoC cache or view.
     """
 
     train: PhysicsTrajectoryDataset
@@ -322,6 +323,7 @@ class PhysicsDatasets:
     feature_config: JointFeatureConfig
     settings: CollatorSettings = None
     sampling: dict = field(default_factory=dict)
+    subset_report: dict[str, Any] | None = None
 
     def collator(self) -> PhysicsDataCollator:
         """Return a collator for these datasets."""
@@ -760,6 +762,7 @@ def build_physics_datasets(
     online_preprocessing: bool = False,
     online_cache_mb: int = 256,
     online_window_frames: int = 0,
+    subset_config: str | Path | dict[str, Any] | None = None,
 ) -> PhysicsDatasets:
     """Prepare and split sources using offline Arrow or online physics processing.
 
@@ -785,8 +788,12 @@ def build_physics_datasets(
             window; zero retains whole-episode processing. Windows include
             history and temporal halos and reuse existing raw trajectory caches.
 
+        subset_config (str | Path | dict[str, Any] | None): Optional PoC selection.
+            Offline mode selects before physics preprocessing and uses a distinct
+            subset cache. Online mode selects metadata views of the raw cache.
+
     Returns:
-        PhysicsDatasets: Datasets and records.
+        PhysicsDatasets: Datasets and records, with optional subset provenance.
 
     Raises:
         ValueError: A source type is unknown, the config has no sources, or
@@ -805,6 +812,10 @@ def build_physics_datasets(
         raise ValueError("online_window_frames must be a nonnegative integer")
     if online_window_frames and not online_preprocessing:
         raise ValueError("online_window_frames requires online_preprocessing")
+    if subset_config is not None and not online_preprocessing:
+        from model.training.subset_cache import build_offline_subset
+
+        return build_offline_subset(config_source, cache_dir, rebuild, workers, progress, subset_config)
     feature_config = joint_feature_config(config.get("joint_features"))
     history = int(config.get("history_size", 3))
     control_dt = _optional_float(config.get("control_dt"))
@@ -845,9 +856,14 @@ def build_physics_datasets(
         "sampling_alpha": _optional_float(config.get("sampling_alpha")),
         "sampling_group": str(config.get("sampling_group", "embodiment")),
     }
-    return PhysicsDatasets(
+    datasets = PhysicsDatasets(
         train, evaluation, records, history, feature_config, CollatorSettings.from_config(config), sampling
     )
+    if subset_config is not None:
+        from model.training.subsets import apply_episode_subset
+
+        datasets, _ = apply_episode_subset(datasets, subset_config)
+    return datasets
 
 
 PER_FRAME_KEYS = (

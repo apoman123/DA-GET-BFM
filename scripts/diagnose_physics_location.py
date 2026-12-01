@@ -38,11 +38,14 @@ checkpoint was not pretrained on those robots; the report says which robots were
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import random
 import sys
 import time
+from collections import Counter
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
@@ -86,7 +89,13 @@ from model.evaluation.probes import (  # noqa: E402
     probe_settings_report,
     random_like,
 )
-from model.evaluation.splits import HELDOUT_FRACTION, SplitManifest, make_heldout_split, name_matches, robot_key  # noqa: E402
+from model.evaluation.splits import (  # noqa: E402
+    HELDOUT_FRACTION,
+    SplitManifest,
+    make_heldout_split,
+    name_matches,
+    robot_key,
+)
 from model.pretraining import DaGetForPhysicsPretraining, DaGetPhysicsPretrainingConfig  # noqa: E402
 from model.training import build_physics_datasets  # noqa: E402
 
@@ -109,6 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="with --random-init: a model config.json, or a preset (tiny, small, medium, large)")
     parser.add_argument("--data-config", required=True, help="data config JSON (configs/data)")
     parser.add_argument("--cache-dir", default=None, help="processed-data cache")
+    parser.add_argument("--online-preprocessing", action="store_true", help="Reuse the compact online trajectory cache.")
+    parser.add_argument("--online-cache-mb", type=int, default=256, help="Positive online processed-tensor RAM budget in MiB.")
+    parser.add_argument("--online-window-frames", type=int, default=128, help="Nonnegative online core frames/window; zero uses whole episodes.")
+    parser.add_argument("--subset-config", default=None, help="Optional PoC episode-selection JSON.")
+    parser.add_argument("--probe-grouping", choices=("episode", "embodiment"), default="episode",
+                        help="Hold out episodes or exact physical graph/spec groups when fitting probes.")
     parser.add_argument("--split-manifest", default=None, help="split manifest JSON (configs/splits/zero_shot.json)")
     parser.add_argument("--output", required=True, help="report JSON")
     parser.add_argument("--seed", type=int, default=0)
@@ -116,6 +131,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-samples", type=int, default=DEFAULT_MAX_SAMPLES, help="[H] probe and head-evaluation samples (compute budget)")
     parser.add_argument("--batch-size", type=int, default=None, help="default: the checkpoint's training batch size, else 64")
     parser.add_argument("--probe-kinds", default="linear,mlp", help="comma-separated: linear, mlp")
+    parser.add_argument("--per-family-metrics", action="store_true", help="Report sampled physics errors separately per family.")
+    parser.add_argument("--require-unseen-embodiments", action="store_true",
+                        help="Require a PoC manifest/cache proving no exact physical graph/spec overlap with pretraining.")
     parser.add_argument("--mlp-hidden-size", type=int, default=MlpSettings.hidden_size)
     parser.add_argument("--mlp-max-epochs", type=int, default=MlpSettings.max_epochs)
     parser.add_argument("--head-steps", type=int, default=None, help="default: the checkpoint's max_steps, else 2000")
@@ -163,18 +181,92 @@ def sample_indices(count: int, limit: int, seed: int) -> list[int]:
     """Return up to ``limit`` sorted random indices of ``range(count)``.
 
     Args:
-        count (int): Population size.
-        limit (int): Maximum number.
+        count (int): Nonnegative population size, without allocating its members.
+        limit (int): Nonnegative maximum number; zero returns no indices.
         seed (int): Seed.
 
     Returns:
-        list[int]: Indices.
-    """
-    indices = list(range(count))
-    if count > limit:
-        indices = sorted(random.Random(seed).sample(indices, limit))
-    return indices
+        list[int]: Sorted selected indices, using storage proportional to limit.
 
+    Raises:
+        ValueError: count or limit is negative.
+    """
+    if count < 0 or limit < 0:
+        raise ValueError("sample population and limit must be nonnegative")
+    if count > limit:
+        return sorted(random.Random(seed).sample(range(count), limit))
+    return list(range(count))
+
+
+
+def physical_group_key(record: Any) -> str:
+    """Fingerprint a configured physical graph/spec, merging exact source aliases.
+
+    Args:
+        record (Any): EmbodimentRecord with a CPU graph and static feature tensors.
+
+    Returns:
+        str: SHA-256 key over graph fields except the robot label, plus rigid,
+        actuator, and root features. Exact duplicates cannot span probe splits.
+        Different joint subsets remain different configured graphs; this key is
+        not a semantic robot-model identifier or a pretraining-exclusion check.
+    """
+    digest = hashlib.sha256()
+    values = [(item.name, getattr(record.graph, item.name))
+              for item in fields(record.graph) if item.name != "name"]
+    values.extend((name, getattr(record, name)) for name in
+                  ("rigid_body_features", "actuator_features", "root_features"))
+    for name, value in values:
+        digest.update(name.encode())
+        if torch.is_tensor(value):
+            array = value.detach().cpu().contiguous().numpy()
+            digest.update(str((array.dtype, array.shape)).encode())
+            digest.update(array.tobytes())
+        else:
+            digest.update(repr(value).encode())
+    return digest.hexdigest()
+
+
+def pretraining_overlap_report(checkpoint: str | None, records: list[Any]) -> dict[str, Any]:
+    """Check exact configured-physics overlap against a PoC training manifest.
+
+    Args:
+        checkpoint (str | None): PoC checkpoint/final-model directory. Its parent
+            may contain subset_manifest.json. None cannot establish pretraining provenance.
+        records (list[Any]): Evaluation EmbodimentRecords with CPU graph/spec tensors.
+
+    Returns:
+        dict[str, Any]: status is verified or unavailable, with the manifest,
+        overlap names/count when verified, and an explanation otherwise. Uses only
+        static cache records; no frame tensors, simulations, or GPU allocation.
+        This detects exact graph/spec matches, not all semantic robot aliases.
+
+    Raises:
+        ValueError: A discovered manifest has an unsupported version.
+        OSError: Available cache metadata or a manifest cannot be read.
+        json.JSONDecodeError: A discovered manifest is malformed.
+    """
+    if not checkpoint:
+        return {"status": "unavailable", "reason": "No checkpoint training provenance."}
+    location = Path(checkpoint)
+    manifest_path = next((path for path in (location / "subset_manifest.json", location.parent / "subset_manifest.json")
+                          if path.is_file()), None)
+    if manifest_path is None:
+        return {"status": "unavailable", "reason": "No PoC subset manifest next to this checkpoint."}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("version") != 1:
+        raise ValueError("unsupported PoC training manifest version")
+    cache = manifest.get("train", {}).get("source_cache")
+    if not cache or not (Path(cache) / "records.pt").is_file():
+        return {"status": "unavailable", "manifest": str(manifest_path),
+                "reason": "Original training cache records.pt is not accessible on this host."}
+    training_records = torch.load(Path(cache) / "records.pt", map_location="cpu", weights_only=False)
+    keys = {physical_group_key(training_records[row["record_id"]])
+            for row in manifest["train"]["coverage"] if row["selected_episodes"] > 0}
+    overlap = [record.name for record in records if physical_group_key(record) in keys]
+    return {"status": "verified", "manifest": str(manifest_path),
+            "overlapping_records": overlap, "overlap_count": len(overlap),
+            "comparison": "exact physical graph/spec fingerprints"}
 
 def embodiment_of(dataset, index: int) -> int:
     """Return the embodiment of a dataset sample without building the sample.
@@ -282,13 +374,28 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         argv (list[str] | None): Command-line arguments; ``sys.argv`` if None.
 
     Returns:
-        dict[str, Any]: The report.
+        dict[str, Any]: Physics/probe report with bounded sampled frame access.
+
+    Raises:
+        ValueError: Sampling budgets, model/data dimensions, or probe groups are invalid.
+        OSError: A config, cache, checkpoint, or report cannot be accessed.
     """
     arguments = build_parser().parse_args(argv)
     started = time.time()
     torch.manual_seed(arguments.seed)
-    datasets = build_physics_datasets(arguments.data_config, arguments.cache_dir)
+    if arguments.max_samples < 1 or arguments.counterfactuals < 0:
+        raise ValueError("max-samples must be positive and counterfactuals nonnegative")
+    datasets = build_physics_datasets(
+        arguments.data_config, arguments.cache_dir,
+        online_preprocessing=arguments.online_preprocessing,
+        online_cache_mb=arguments.online_cache_mb,
+        online_window_frames=arguments.online_window_frames if arguments.online_preprocessing else 0,
+        subset_config=arguments.subset_config,
+    )
     records = datasets.records
+    overlap = pretraining_overlap_report(arguments.checkpoint, records)
+    if arguments.require_unseen_embodiments and (overlap["status"] != "verified" or overlap["overlap_count"]):
+        raise ValueError("Unseen-embodiment evaluation requires accessible PoC training provenance and zero exact graph/spec overlap.")
     collator = datasets.collator()
     model = load_model(arguments, datasets.token_size, datasets.token_layout())
     manifest = SplitManifest.load(arguments.split_manifest) if arguments.split_manifest else None
@@ -308,14 +415,18 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     kinds = [kind.strip() for kind in arguments.probe_kinds.split(",") if kind.strip()]
 
     # Samples of every split, grouped by episode so frames of one episode stay together.
-    pool: list[tuple[str, int]] = [("train", index) for index in range(len(datasets.train))]
-    if datasets.eval is not None:
-        pool += [("eval", index) for index in range(len(datasets.eval))]
-    chosen = [pool[index] for index in sample_indices(len(pool), arguments.max_samples, arguments.seed)]
+    train_count = len(datasets.train)
+    total = train_count + (len(datasets.eval) if datasets.eval is not None else 0)
+    chosen = [("train", index) if index < train_count else ("eval", index - train_count)
+              for index in sample_indices(total, arguments.max_samples, arguments.seed)]
     sets = {"train": datasets.train, "eval": datasets.eval}
     samples = [sets[name][index] for name, index in chosen]
-    episode_ids: dict[tuple[str, int], int] = {}
-    groups = [episode_ids.setdefault((name, sets[name].index[index][0]), len(episode_ids)) for name, index in chosen]
+    episode_ids: dict[Any, int] = {}
+    if arguments.probe_grouping == "embodiment":
+        keys = {index: physical_group_key(record) for index, record in enumerate(records)}
+        groups = [episode_ids.setdefault(keys[sample["embodiment"]], len(episode_ids)) for sample in samples]
+    else:
+        groups = [episode_ids.setdefault((name, sets[name].index[index][0]), len(episode_ids)) for name, index in chosen]
 
     random_model = random_like(model, arguments.seed + 1)
     report: dict[str, Any] = {
@@ -328,7 +439,15 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             "data_config": arguments.data_config,
             "records": [record.name for record in records],
             "probe_samples": len(samples),
+            "sampled_records": [{"record_id": index, "name": records[index].name,
+                                 "family": records[index].family, "samples": count}
+                                for index, count in sorted(Counter(sample["embodiment"] for sample in samples).items())],
             "probe_groups": len(episode_ids),
+            "probe_grouping": arguments.probe_grouping,
+            "online_preprocessing": arguments.online_preprocessing,
+            "subset_config": arguments.subset_config,
+            "pretraining_exclusion": "Probe holdout groups alone do not establish exclusion from encoder pretraining.",
+            "pretraining_overlap": overlap,
         },
         "settings": {
             **probe_settings_report(RIDGE_PENALTIES, mlp, PROBE_VAL_FRACTION, PROBE_TEST_FRACTION),
@@ -351,6 +470,17 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         name: physics_metrics(candidate, operator_samples, collator, records, arguments.contact_prediction_key, arguments.seed)
         for name, candidate in (("model", model), ("random_encoder", random_model))
     }
+
+    if arguments.per_family_metrics:
+        families = sorted({records[sample["embodiment"]].family or "unspecified" for sample in operator_samples})
+        report["physics_metrics_by_family"] = {
+            name: {family: physics_metrics(
+                candidate, [sample for sample in operator_samples
+                            if (records[sample["embodiment"]].family or "unspecified") == family],
+                collator, records, arguments.contact_prediction_key, arguments.seed,
+            ) for family in families}
+            for name, candidate in (("model", model), ("random_encoder", random_model))
+        }
 
     # 3 and 4. Head tests.
     heldout_ids, how = heldout_robots(records, manifest, arguments.seed)
@@ -391,10 +521,16 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
 
     # 5. Counterfactual mass changes on frames with response labels.
     dataset = datasets.eval if datasets.eval is not None else datasets.train
-    candidates = [
-        index for index, (episode, step, *_) in enumerate(dataset.index) if bool(dataset.episodes[episode][1]["response_valid"][step])
-    ]
-    frames = sample_indices(len(candidates), arguments.counterfactuals, arguments.seed)
+    candidates = []
+    if arguments.counterfactuals:
+        pool = sample_indices(len(dataset), max(arguments.max_samples, arguments.counterfactuals), arguments.seed)
+        random.Random(arguments.seed).shuffle(pool)
+        for index in pool:
+            if bool(dataset[index]["response_valid"]):
+                candidates.append(index)
+                if len(candidates) >= arguments.counterfactuals:
+                    break
+    frames = list(range(len(candidates)))
     report["counterfactual"] = {}
     for name, candidate in (("model", model), ("random_encoder", random_model)):
         results = [

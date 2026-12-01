@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "seed": 0,
+  "train": {
+    "max_frames_per_embodiment": 50000,
+    "max_episodes_per_embodiment": 64
+  },
+  "eval": {
+    "max_frames_per_embodiment": 2000,
+    "max_episodes_per_embodiment": 4
+  }
+}

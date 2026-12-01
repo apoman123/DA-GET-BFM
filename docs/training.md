@@ -713,6 +713,193 @@ useful without extra flags:
 | `--logging_steps` | 50 | The `transformers` default of 500 leaves few points on a short run |
 | `--eval_strategy`, `--eval_steps` | `steps`, 500 | Gives a held-out curve during training. Evaluation is skipped when the data config has no eval split |
 
+### A smaller proof-of-concept run with broad embodiment coverage
+
+This PoC tests convergence and cross-embodiment dynamics/physics representation.
+Downstream control is outside its scope.
+
+Use `configs/pretraining/poc_large.json` on the cluster, or
+`configs/pretraining/local_poc_large.json` locally. These independent profiles
+reuse the original data configuration and cache. The original full-run configs
+are unchanged. Model architecture, batch size, accumulation, FP32 precision,
+learning rate, warmup, epoch count, and evaluation/checkpoint schedules are
+copied from their respective full-run configurations. The new profiles use
+four DataLoader workers, prefetch one, and 256 MiB of online cache per worker to
+reduce host-memory pressure. These worker limits are not a guarantee that a
+particular GPU batch fits.
+
+The training JSON's optional `subset_config` points to
+`configs/subsets/pretraining_poc.json`:
+
+```json
+{
+  "version": 1,
+  "seed": 0,
+  "train": {
+    "max_frames_per_embodiment": 50000,
+    "max_episodes_per_embodiment": 64
+  },
+  "eval": {
+    "max_frames_per_embodiment": 2000,
+    "max_episodes_per_embodiment": 4
+  }
+}
+```
+
+Selection shuffles complete episodes independently within each existing
+train/evaluation split and embodiment record. Every record with nonempty
+episodes retains at least one episode. Frame budgets are soft: the final whole
+episode can exceed the budget. Episode caps are hard. An omitted or null limit
+is unbounded; provided limits must be positive integers. Version must be the
+integer 1, seed must be a nonnegative integer, and unknown keys are rejected.
+The fixed subset seed is separate from the model seed, so model-seed comparisons
+can use identical data. Histories, physics labels, torque variants, and temporal
+continuity are retained. No episode moves between training and evaluation.
+
+For the existing local selected cache, metadata-only selection measured:
+
+| Partition | Original samples | PoC samples | Represented records retained |
+| --- | ---: | ---: | ---: |
+| Training | 46,117,474 | 4,394,903 | 306 of 306 |
+| Evaluation | 2,496,065 | 271,464 | 119 of 119 |
+
+These are embodiment/source records, including repeated robot models from
+different sources or physical parameter variants, not 306 distinct robot models.
+All original represented records are retained, including procedural morphology
+variation. Exact counts depend on the cache. `output_dir/subset_manifest.json`
+records selection rules, original/selected counts, source cache, episode IDs,
+and per-record name/family/coverage. Episode IDs are global within online/Arrow
+caches; in-memory stores report view-local IDs with `episode_id_scope="view"`.
+The manifest permits audit of the selected data without reading frame tensors.
+
+With online preprocessing, selection is a view of the compact raw cache.
+With `online_preprocessing=false`, selection happens **before physics label
+preprocessing**: only the selected train/evaluation episodes are converted to
+Arrow. The original proposal seeds and split membership are retained. Existing
+raw inputs are reused without reloading the source datasets. If no compact input
+cache exists, sources must first be inventoried and raw trajectories prepared to
+preserve coverage and original split IDs; this does not derive unselected physics
+labels. All 88 sources can still be represented in the selected episodes.
+
+Derived caches use a separate `subset-<data-key>-<selection-key>` directory.
+Changing selection rules produces a different key. Completed subset caches are
+reused and interrupted conversion resumes at saved selected-episode checkpoints.
+An already-complete full Arrow cache can be viewed directly in physics-unit
+normalization mode without any extra preprocessing. In data-RMS mode, new subset
+caches fit normalization statistics on selected training episodes only. Raw-input
+RMS statistics are deferred, avoiding a full unselected physics scan.
+
+The explicit preprocessing script reads `subset_config` from the same training
+JSON, so it prepares exactly the cache later used by training:
+
+```bash
+uv run python scripts/preprocess_physics_data.py configs/pretraining/poc_large.json --workers 4
+```
+
+Set `online_preprocessing` to false in that JSON for selected-only offline Arrow
+preparation. Source coverage is preserved; it is the number of processed episodes
+that shrinks. Omitting `subset_config` restores ordinary full-data preparation.
+
+Launch the independent profile from the repository root:
+
+```bash
+# Cluster: account, partition, and allocated resources must match your queue.
+PRETRAIN_CONFIG="$PWD/configs/pretraining/poc_large.json" \
+    sbatch -A YOUR_ACCOUNT scripts/slurm/pretrain.sbatch
+
+# Local: choose this profile explicitly; run_pretraining.sh keeps its full-run config.
+uv run python scripts/train_physics_da_get.py configs/pretraining/local_poc_large.json
+```
+
+The profiles set `require_cuda=true`: if Trainer selects CPU, the entry point
+fails before data loading rather than silently attempting GPU-sized batches on
+host RAM. This option defaults to false for existing CPU workflows. An existing
+GPU-visibility/driver problem must still be fixed; shrinking the dataset cannot
+repair that environment problem.
+
+Preserving training diversity does not establish generalization. The existing
+episode validation partition is L0 (unseen episodes of training robots); it is
+not an unseen-robot test. For the PoC:
+
+1. Compare the proposed method with a relevant ablation and random/no-pretraining
+   baseline using the same selected data, optimizer-update budget, evaluation
+   data, and model seeds. Keep the subset seed fixed across these runs. At least
+   three model seeds give an initial view of variability, not a guarantee of
+   statistical significance. Give every seed and baseline its own `output_dir`
+   to avoid overwriting checkpoints and the subset manifest.
+2. Report physical prediction errors separately by robot/family, including
+   operator/response/contact metrics where labels exist. A lower training loss
+   alone is insufficient evidence for the method.
+3. Retain the external L1/L2 parameter/topology and L3/L4 family/robot exclusions
+   in `configs/splits/zero_shot.json`. Use held-out validation robots for design
+   choices and reserve test robots for final reporting. No such robot is added
+   to training by episode selection. Run the corresponding evaluation tasks;
+   preserving the manifest does not mean those experiments have been performed.
+4. Compare matched frozen-encoder linear probes with a random encoder, including
+   the control-task R-squared and selectivity. Dynamics features are themselves
+   encoder inputs, so high probe R-squared alone can reflect copying those inputs.
+   A trained head outperforming an untrained random head also does not isolate
+   representation quality. Use the matched probes to test the encoder contribution.
+
+Treat a successful smaller run as evidence to scale up. A failed small-data run
+does not by itself disprove the method; reduced coverage within each record or
+insufficient optimization can also explain the result. After selecting the
+method, check it on the full original validation set and the reserved test robots.
+
+#### Physics-only cross-embodiment diagnostics
+
+`configs/data/poc_dynamics_ood.json` is **evaluation only**. It defines 32 new
+procedural robots: eight quadrupeds and eight humanoids at new morphology seeds,
+plus eight of each family with two knee joints instead of the training value of
+one. Each robot has three 300-frame MuJoCo episodes, before any invalid-trajectory
+filtering. Do not append these sources to training. The clean-description evaluation
+omits specification noise; apply the same evaluation inputs to every baseline.
+
+After producing a PoC checkpoint, run this separately from training:
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+uv run python scripts/diagnose_physics_location.py \
+    --checkpoint /work/apoman123/DA-GET-BFM/runs/pretraining_large_selected_poc/checkpoint-10000 \
+    --data-config configs/data/poc_dynamics_ood.json \
+    --cache-dir /work/apoman123/physics_data \
+    --online-preprocessing --require-unseen-embodiments \
+    --probe-grouping embodiment --probe-kinds linear --per-family-metrics \
+    --skip-head-tests --counterfactuals 0 \
+    --max-samples 2048 --operator-samples 64 --batch-size 16 \
+    --seed 0 --output runs/poc_physics_ood_seed0.json
+```
+
+Adjust the checkpoint, cache, device, and output paths for the host. The tool
+reports normalized response/operator errors, exact-label FD/ID errors and their
+sample counts, available FK/contact metrics, per-family physics metrics, and
+matched linear probes on the frozen trained and random encoders. It does not run
+control policies or optimize new physical heads with these command options.
+On valid nonzero response/operator targets, a zero predictor has relative error
+one. Check this simple reference as well as random initialization; improving on
+an untrained random head alone is a weak success criterion. FD/ID results require
+nonzero exact-label sample counts and cannot be inferred from a masked zero loss.
+
+`--probe-grouping embodiment` keeps exact configured graph/spec fingerprints in
+one probe train/validation/test group, merging exact duplicate source aliases.
+Fingerprints include physical graph fields and rigid/actuator/root features;
+different joint subsets remain different configurations. These probe partitions
+alone do not prove exclusion from encoder pretraining. The optional
+`--require-unseen-embodiments` additionally checks the checkpoint's PoC
+`subset_manifest.json` and original cache `records.pt`, and rejects unavailable
+provenance or any exact training/evaluation graph/spec overlap. Keep that metadata
+accessible when moving a checkpoint between hosts. This is an exact-specification
+check, not a semantic identifier for every possible robot alias.
+
+The online diagnostic path reuses compact caches and windows. Candidate sampling
+does not allocate a list of the full dataset, and counterfactual searches are
+bounded; `--counterfactuals 0` skips that optional test entirely. Keep diagnostic
+seed/data fixed for checkpoint comparisons, then inspect sensitivity across model
+and diagnostic seeds. The PoC should show improvement on held-out physics tasks
+and useful cross-graph probe selectivity, not just a lower summed training loss.
+These commands and configurations prepare the experiment; they do not establish
+that the method has already converged or demonstrated generalization.
+
 ### Checkpoint scheduling in the training JSON
 
 Checkpoint scheduling uses the standard Hugging Face fields. To save every

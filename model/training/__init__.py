@@ -20,6 +20,7 @@ from model.training.episodes import (
     process_episode,
 )
 from model.training.frame_store import MemoryEpisodes, ProcessedEpisodes
+from model.training.online_store import OnlineEpisodes
 from model.training.trainer import PhysicsPretrainingTrainer
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "CollatorSettings",
     "EmbodimentRecord",
     "MemoryEpisodes",
+    "OnlineEpisodes",
     "PhysicsDataCollator",
     "PhysicsDatasets",
     "PhysicsPretrainingTrainer",

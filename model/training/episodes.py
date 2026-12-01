@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 
 import torch
 
+from model.centroidal import centroidal_targets
 from model.dynamics import (
     STANDARD_GRAVITY,
     BaseMotion,
@@ -58,7 +59,6 @@ from model.dynamics import (
     frame_velocities,
     rotor_wrenches,
 )
-from model.centroidal import CENTROIDAL_SIZE, centroidal_targets
 from model.embodiment import EmbodimentGraph
 from model.physics import (
     EPSILON,
@@ -769,6 +769,7 @@ def process_episode(
     contact_detection: str = "dynamics",
     detected_contact_response: bool = True,
     min_contact_confidence: float = 3.0,
+    proposal_torques: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     """Compute features and labels for every frame and action variant, without torque estimates.
 
@@ -810,13 +811,17 @@ def process_episode(
         min_contact_confidence (float): With ``dynamics`` detection, response labels are
             kept only where the chosen foot set beats the next best by this cost margin
             (``select_contacts``).
+        proposal_torques (torch.Tensor | None): Optional ``[T, K, J]`` torque
+            proposals in SI units, where K equals proposal_variants. Used by
+            windowed processing to preserve the original episode's random draws.
+            Ignored when recorded simulator probes are present.
 
     Returns:
         dict[str, torch.Tensor]: Per-frame ``[T, ...]`` and per-variant
             ``[T, V, ...]`` tensors.
 
     Raises:
-        ValueError: Shapes are inconsistent.
+        ValueError: Shapes, including supplied proposal torques, are inconsistent.
     """
     graph = record.graph
     joints = graph.num_joints
@@ -1007,7 +1012,12 @@ def process_episode(
             variant_base_known.append(torch.full((steps,), bool(floating)))
     elif proposal_variants > 0:
         # Proposal variants: feasibility of random torques at the recorded state.
-        for proposal in _proposals(record, steps, proposal_variants, seed).unbind(1):
+        proposals = proposal_torques
+        if proposals is None:
+            proposals = _proposals(record, steps, proposal_variants, seed)
+        if proposals.shape != (steps, proposal_variants, joints):
+            raise ValueError("proposal_torques must have shape [T, proposal_variants, J]")
+        for proposal in proposals.unbind(1):
             variant_torque.append(torch.zeros_like(q))
             variant_acceleration.append(torch.zeros_like(q))
             variant_base_acceleration.append(torch.zeros_like(base_acceleration0))

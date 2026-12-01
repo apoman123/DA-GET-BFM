@@ -162,6 +162,17 @@ class DataArguments:
         rebuild_cache (bool): Recompute cached physics features and labels.
         preprocess_workers (int | None): Optional preprocessing process count;
             defaults to half the available CPU cores, capped at 16.
+        online_preprocessing (bool): Compute physics features in DataLoader
+            workers, storing compact trajectory inputs on disk; false by default.
+        online_cache_mb (int): Positive per-dataset/per-process processed cache
+            budget in MiB; defaults to 256, retaining at least one whole episode.
+        online_window_frames (int | None): Optional nonnegative physics window
+            length; None selects 128 in online mode and zero offline. Zero
+            retains whole-episode processing. Existing raw caches are reused.
+        online_samples_per_window (int | None): Optional nonnegative locality
+            group size, at most the microbatch size. None selects up to eight
+            for uniformly sampled online windows, otherwise zero. Zero retains
+            the original sampler; positive values require sampling_alpha=null.
         profile_steps (int): Active optimizer steps to profile after two setup
             steps; zero disables profiling. Must be nonnegative.
     """
@@ -169,6 +180,18 @@ class DataArguments:
     data_config: str = field(metadata={"help": "JSON data config (see configs/data)."})
     cache_dir: str | None = field(default=None, metadata={"help": "Processed-data cache directory."})
     rebuild_cache: bool = field(default=False, metadata={"help": "Recompute features and labels."})
+    online_preprocessing: bool = field(
+        default=False, metadata={"help": "Compute physics on demand from compact trajectory inputs."},
+    )
+    online_cache_mb: int = field(
+        default=256, metadata={"help": "Online processed-episode RAM cache per worker in MiB (positive)."},
+    )
+    online_window_frames: int | None = field(
+        default=None, metadata={"help": "Online physics core frames per window; default 128 online, 0 offline."},
+    )
+    online_samples_per_window: int | None = field(
+        default=None, metadata={"help": "Samples per window visit; default up to 8 for uniform online windows."},
+    )
     preprocess_workers: int | None = field(
         default=None,
         metadata={"help": "Processes that build the cache (default: half the cores, at most 16; 1 for none)."},
@@ -181,7 +204,23 @@ class DataArguments:
 
 @dataclass
 class PretrainingArguments(TrainingArguments):
-    """``TrainingArguments`` whose defaults record train and eval curves in TensorBoard."""
+    """Configure training logs, evaluation, and resumable checkpoint scheduling.
+
+    Attributes:
+        report_to (None | str | list[str]): Logging integrations; tensorboard by default.
+        logging_steps (float): Log every 50 optimizer updates by default; inherited
+            TrainingArguments also supports a positive ratio below one.
+        eval_strategy (IntervalStrategy | str): Evaluation schedule; steps by default.
+        eval_steps (float | None): Evaluate every 500 optimizer updates by default.
+        save_strategy (str): Checkpoint schedule: steps, epoch, no, or supported
+            TrainingArguments strategies such as best. Defaults to steps.
+        save_steps (float): Checkpoint interval in optimizer updates, default 500;
+            positive ratios below one follow TrainingArguments semantics. Ignored
+            for epoch scheduling. Gradient accumulation counts as one update.
+        save_total_limit (int | None): Optional checkpoint retention count. None
+            or a nonpositive value retains all checkpoints; a positive count keeps
+            recent checkpoints, with best-checkpoint handling owned by Trainer.
+    """
 
     report_to: None | str | list[str] = field(
         default="tensorboard", metadata={"help": "Where to log; 'none' turns logging integrations off."}
@@ -191,6 +230,15 @@ class PretrainingArguments(TrainingArguments):
         default="steps", metadata={"help": "When to evaluate: 'no', 'steps', or 'epoch'."}
     )
     eval_steps: float | None = field(default=500, metadata={"help": "Evaluate every X steps."})
+    save_strategy: str = field(
+        default="steps", metadata={"help": "Checkpoint schedule: steps, epoch, no, or best."}
+    )
+    save_steps: float = field(
+        default=500, metadata={"help": "Save every N optimizer steps when save_strategy=steps."}
+    )
+    save_total_limit: int | None = field(
+        default=None, metadata={"help": "Optional number of checkpoints to retain; default keeps all."}
+    )
 
 
 def encoder_config(arguments: ModelArguments, input_size: int) -> DaGetConfig:
@@ -235,7 +283,7 @@ def main() -> None:
     """Parse arguments, report data preparation, and train the physics model.
 
     Returns:
-        None: Writes the processed-data cache, checkpoints, and training logs.
+        None: Writes the selected data cache, model checkpoints, and training logs.
 
     Raises:
         ValueError: The data or model configuration is invalid.
@@ -247,6 +295,16 @@ def main() -> None:
         model_args, data_args, training_args = parser.parse_args_into_dataclasses()
     if data_args.profile_steps < 0:
         raise ValueError("profile_steps must be nonnegative")
+    window_frames = data_args.online_window_frames
+    if window_frames is None:
+        window_frames = 128 if data_args.online_preprocessing else 0
+    if data_args.online_samples_per_window is not None and data_args.online_samples_per_window < 0:
+        raise ValueError("online_samples_per_window must be nonnegative")
+    if data_args.online_samples_per_window and (
+        not data_args.online_preprocessing or window_frames < 1
+        or data_args.online_samples_per_window > training_args.train_batch_size
+    ):
+        raise ValueError("online_samples_per_window requires online windows and must not exceed the train batch size")
     # The batch is a dict of padded tensors from our collator; keep every key,
     # and report only losses during evaluation.
     training_args.remove_unused_columns = False
@@ -254,7 +312,7 @@ def main() -> None:
     training_args.label_names = ["fk_position"]
     set_seed(training_args.seed)
 
-    # The main process of each node builds the Arrow cache; the other ranks wait and read it.
+    # Each node's main process prepares the selected cache; other ranks wait and read it.
     rebuild = data_args.rebuild_cache and training_args.local_process_index == 0
     with training_args.main_process_first(desc="physics data"):
         datasets = build_physics_datasets(
@@ -263,6 +321,9 @@ def main() -> None:
             rebuild,
             data_args.preprocess_workers,
             progress=training_args.local_process_index == 0,
+            online_preprocessing=data_args.online_preprocessing,
+            online_cache_mb=data_args.online_cache_mb,
+            online_window_frames=window_frames,
         )
     if datasets.eval is None:
         training_args.eval_strategy = IntervalStrategy.NO
@@ -315,6 +376,15 @@ def main() -> None:
         groups = sample_groups(datasets.train, datasets.records, datasets.sampling["sampling_group"])
         weights = temperature_weights(groups, datasets.sampling["sampling_alpha"])
         print(f"temperature sampling: alpha {datasets.sampling['sampling_alpha']} over {len(set(groups))} groups")
+    samples_per_window = data_args.online_samples_per_window
+    if samples_per_window is None:
+        samples_per_window = min(8, training_args.train_batch_size) if window_frames and weights is None else 0
+    if data_args.online_preprocessing:
+        print(
+            f"Online physics: {window_frames} frames/window, "
+            f"{samples_per_window} samples/window visit, "
+            f"{data_args.online_cache_mb} MiB cache/worker", flush=True,
+        )
     trainer = PhysicsPretrainingTrainer(
         model=model,
         args=training_args,
@@ -322,6 +392,7 @@ def main() -> None:
         eval_dataset=datasets.eval,
         data_collator=datasets.collator(),
         sample_weights=weights,
+        online_samples_per_window=samples_per_window,
         callbacks=[PretrainingProfiler(data_args.profile_steps)] if data_args.profile_steps else None,
     )
     if "tensorboard" in training_args.report_to:
@@ -329,15 +400,16 @@ def main() -> None:
     trainer.train(resume_from_checkpoint=training_args.resume_from_checkpoint)
     trainer.save_model()
     output = Path(training_args.output_dir)
-    (output / "embodiments.json").write_text(
-        json.dumps(
-            [
-                {"name": record.name, "joints": list(record.graph.joint_names)}
-                for record in datasets.records
-            ],
-            indent=2,
+    if training_args.should_save:
+        (output / "embodiments.json").write_text(
+            json.dumps(
+                [
+                    {"name": record.name, "joints": list(record.graph.joint_names)}
+                    for record in datasets.records
+                ],
+                indent=2,
+            )
         )
-    )
     if datasets.eval is not None:
         metrics = trainer.evaluate()
         trainer.save_metrics("eval", metrics)

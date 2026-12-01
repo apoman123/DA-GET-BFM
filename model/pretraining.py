@@ -113,7 +113,6 @@ from model.modeling_da_get import (
     normalize_mass_matrix,
     physics_units,
 )
-from model.physics_schema import feature_names
 
 LOSS_NAMES = ("fk", "fd", "id", "response", "inverse_response", "motor", "effect")
 EXTRA_LOSS_NAMES = ("operator", "consistency", "effect_rollout", "contact", "centroidal", "mask", "sysid")
@@ -637,6 +636,7 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
         physics_memory=None,
         root_features: torch.Tensor | None = None,
         physics_token_mask: dict[str, torch.Tensor] | None = None,
+        validate_inputs: bool = True,
         **_: Any,
     ) -> torch.Tensor:
         """Return joint embeddings ``[B, J, hidden]``.
@@ -654,9 +654,18 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             physics_memory (PhysicsMemory | None): Cached static physics.
             root_features (torch.Tensor | None): ``[B, 13]`` root features.
             physics_token_mask (dict | None): Masked physics tokens (training).
+            validate_inputs (bool): Validate tensor values on their current
+                device, default True. The physics Trainer disables these device
+                waits only for batches already validated by PhysicsDataCollator
+                on the CPU. Shape checks remain enabled.
+            **_ (Any): Additional task labels and optional auxiliary inputs.
 
         Returns:
             torch.Tensor: Joint embeddings, zero on padding.
+
+        Raises:
+            ValueError: Encoder inputs have invalid shapes, missing physics, or
+                invalid values when validate_inputs is True.
         """
         distances = None
         if spatial_distances is not None:
@@ -683,6 +692,7 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             physics_memory=physics_memory,
             root_features=root_features,
             physics_token_mask=physics_token_mask,
+            validate_inputs=validate_inputs,
         )
 
     def _physics_token_mask(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor] | None:
@@ -747,17 +757,22 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
         valid = mask.any(1)
         return masked_joint_mean(per_sample[:, None], valid[:, None], weights)
 
-    def forward(self, **batch: torch.Tensor) -> DaGetPhysicsPretrainingOutput:
+    def forward(self, **batch: Any) -> DaGetPhysicsPretrainingOutput:
         """Encode a batch and compute every auxiliary loss with labels present.
 
         Args:
-            **batch (torch.Tensor): Collator output. Encoder inputs are required;
-                each task's loss is computed only if its labels are present.
+            **batch (Any): Collator tensors and optional bool validate_inputs
+                (True by default). Encoder inputs are required; each task's
+                loss is computed only if its labels are present. Only a caller
+                that validated CPU values may disable device value checks.
 
         Returns:
             DaGetPhysicsPretrainingOutput: Loss, components, embeddings, predictions.
             Base predictions and enabled mask losses are also emitted for empty
             supervision masks, with differentiable zero loss contributions.
+
+        Raises:
+            ValueError: Encoder inputs are invalid or a required task input is missing.
         """
         config = self.config
         eps = config.epsilon

@@ -36,11 +36,14 @@ import json
 import shutil
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 import numpy as np
 import torch
+
+from model.training.online_store import OnlineEpisodes
 
 FORMAT = "da-get-bfm-frames-1"
 SHARD_BYTES = 1 << 30
@@ -415,9 +418,28 @@ class ProcessedEpisodes(Sequence):
     Args:
         path (str | Path): Complete cache entry.
         ids (Sequence[int] | None): Episodes of the entry in this view; all by default.
+
+    Attributes:
+        _batch_reads (dict): Temporary per-episode/key frame ranges owned by one
+            synchronous DataLoader batch. Empty between batches and after pickling.
     """
 
     def __init__(self, path: str | Path, ids: Sequence[int] | None = None, _shared: tuple | None = None) -> None:
+        """Open an Arrow-backed episode view without loading full tensor columns.
+
+        Args:
+            path (str | Path): Existing complete processed-cache directory.
+            ids (Sequence[int] | None): Optional global episode IDs; all by default.
+            _shared (tuple | None): Internal metadata and shard-map pair reused
+                by split views; None reads metadata and maps the cache.
+
+        Returns:
+            None: Opens metadata and initializes empty lazy and batch-read caches.
+
+        Raises:
+            FileNotFoundError: The path is not a complete processed cache.
+            OSError: Metadata or an Arrow shard cannot be opened.
+        """
         self.path = Path(path)
         if _shared is None:
             if not entry_complete(self.path):
@@ -427,11 +449,72 @@ class ProcessedEpisodes(Sequence):
         self._meta_all, self._shards = _shared
         self.ids = list(range(len(self._meta_all["episodes"]))) if ids is None else [int(index) for index in ids]
         self._lazy: OrderedDict[int, LazyEpisode] = OrderedDict()
+        self._batch_reads: dict[tuple[int, str], list[tuple[int, int, torch.Tensor]]] = {}
 
     def __getstate__(self) -> dict[str, Any]:
+        """Serialize input metadata while dropping process-local tensor caches.
+
+        Returns:
+            dict[str, Any]: State with empty lazy and temporary batch caches;
+            spawned workers lazily reopen Arrow mappings through _Shards.
+        """
         state = dict(self.__dict__)
         state["_lazy"] = OrderedDict()
+        state["_batch_reads"] = {}
         return state
+
+    @contextmanager
+    def batch_reads(
+        self, requests: Sequence[tuple[int, int]], history_size: int,
+        history_keys: Sequence[str], label_keys: Sequence[str],
+    ) -> Iterator[None]:
+        """Coalesce overlapping Arrow ranges for one unchanged sampler batch.
+
+        Args:
+            requests (Sequence[tuple[int, int]]): Episode/frame pairs in this view.
+            history_size (int): Nonnegative observation-history context length.
+            history_keys (Sequence[str]): Columns needed over history ranges.
+            label_keys (Sequence[str]): Optional columns needed at target frames.
+
+        Yields:
+            None: Makes independently copied frame slices available to frames().
+            Only overlapping requested ranges are merged; gaps and whole episodes
+            are never loaded unnecessarily. Temporary tensors are released on exit.
+
+        Raises:
+            ValueError: The scope is nested or history_size is negative.
+            IndexError: A requested episode/frame does not exist.
+            OSError: An Arrow shard cannot be read.
+        """
+        if self._batch_reads or history_size < 0:
+            raise ValueError("batch reads require a fresh scope and nonnegative history")
+        episodes: dict[int, list[int]] = {}
+        for episode, frame in requests:
+            if not 0 <= frame < self.steps(episode):
+                raise IndexError((episode, frame))
+            episodes.setdefault(episode, []).append(frame)
+        try:
+            for episode, frames in episodes.items():
+                if len(frames) == 1:
+                    # Isolated random training reads cannot be coalesced.
+                    continue
+                for keys, context in ((history_keys, history_size), (label_keys, 0)):
+                    selected = [key for key in keys if key in self._layout(episode)]
+                    if not selected:
+                        continue
+                    ranges: list[tuple[int, int]] = []
+                    for frame in sorted(set(frames)):
+                        start, stop = max(0, frame - context), frame + 1
+                        if ranges and start <= ranges[-1][1]:
+                            ranges[-1] = (ranges[-1][0], max(stop, ranges[-1][1]))
+                        else:
+                            ranges.append((start, stop))
+                    for start, stop in ranges:
+                        for key, value in self._read(episode, start, stop, selected).items():
+                            self._batch_reads.setdefault((episode, key), []).append((start, stop, value))
+            yield
+        finally:
+            self._batch_reads.clear()
 
     def records(self) -> list[Any]:
         """Return the saved embodiment records."""
@@ -494,8 +577,24 @@ class ProcessedEpisodes(Sequence):
             keys (Sequence[str]): Per-frame keys to read.
 
         Returns:
-            dict[str, torch.Tensor]: ``[stop - start, ...]`` tensors.
+            dict[str, torch.Tensor]: Independently writable ``[stop - start, ...]``
+            tensors, using coalesced batch reads when all requested keys are cached.
+
+        Raises:
+            KeyError: A requested key is missing.
+            OSError: An Arrow shard cannot be read.
         """
+        if self._batch_reads:
+            output = {}
+            for key in keys:
+                match = next((value[start - left:stop - left]
+                              for left, right, value in self._batch_reads.get((index, key), [])
+                              if left <= start <= stop <= right), None)
+                if match is None:
+                    break
+                output[key] = match.clone()
+            else:
+                return output
         return self._read(index, start, stop, keys)
 
     def _read(self, index: int, start: int, stop: int, keys: Sequence[str]) -> dict[str, torch.Tensor]:
@@ -569,9 +668,20 @@ class MemoryEpisodes(Sequence):
         return {key: episode[key][start:stop] for key in keys}
 
 
-def as_episode_store(episodes) -> ProcessedEpisodes | MemoryEpisodes:
-    """Return ``episodes`` as a store: a ``ProcessedEpisodes`` view is kept, a sequence is wrapped."""
-    if isinstance(episodes, (ProcessedEpisodes, MemoryEpisodes)):
+def as_episode_store(
+    episodes: ProcessedEpisodes | MemoryEpisodes | OnlineEpisodes | Sequence,
+) -> ProcessedEpisodes | MemoryEpisodes | OnlineEpisodes:
+    """Preserve episode stores and wrap in-memory processed episode pairs.
+
+    Args:
+        episodes (ProcessedEpisodes | MemoryEpisodes | OnlineEpisodes | Sequence):
+            Existing store or sequence of ``(embodiment, tensor mapping)`` pairs.
+
+    Returns:
+        ProcessedEpisodes | MemoryEpisodes | OnlineEpisodes: Store interface
+        without materializing online or memory-mapped episodes.
+    """
+    if isinstance(episodes, (ProcessedEpisodes, MemoryEpisodes, OnlineEpisodes)):
         return episodes
     return MemoryEpisodes(episodes)
 

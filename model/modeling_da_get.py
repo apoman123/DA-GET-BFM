@@ -69,6 +69,40 @@ MASKABLE_GROUPS = ("rigid_body", "actuator")
 TOTAL_MASS_INDEX = feature_names("root").index("total_mass")
 LENGTH_INDEX = feature_names("root").index("characteristic_length")
 PRISMATIC_INDEX = feature_names("rigid_body").index("type_prismatic")
+_UNIT_EXPONENT_TENSORS: dict[tuple[str, torch.device, torch.dtype], tuple[torch.Tensor, torch.Tensor]] = {}
+"""Process-local constant exponent matrices by feature group, device, and dtype."""
+
+
+def prepare_physics_units(
+    group: str, device: torch.device, dtype: torch.dtype
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Prepare immutable unit exponents outside CUDA Graph capture.
+
+    Args:
+        group (str): Physics feature group, rigid_body, actuator, or dynamics.
+        device (torch.device): Destination for unit calculations.
+        dtype (torch.dtype): Floating dtype used by the raw physics features.
+
+    Returns:
+        tuple[torch.Tensor, torch.Tensor]: Revolute and prismatic exponent
+        matrices ``[F, 3]``, cached outside compilation. Compiled cold calls keep
+        constants internal to their graph rather than caching transient outputs.
+
+    Raises:
+        KeyError: The schema does not define the requested feature group.
+        RuntimeError: The device cannot allocate the constant tensors.
+    """
+    key = (group, device, dtype)
+    if key not in _UNIT_EXPONENT_TENSORS:
+        revolute, prismatic = dimension_exponents(group)
+        values = (
+            torch.tensor(revolute, dtype=dtype, device=device),
+            torch.tensor(prismatic, dtype=dtype, device=device),
+        )
+        if torch.compiler.is_compiling():
+            return values
+        _UNIT_EXPONENT_TENSORS[key] = values
+    return _UNIT_EXPONENT_TENSORS[key]
 
 
 def physics_units(
@@ -83,12 +117,15 @@ def physics_units(
         prismatic (torch.Tensor): Bool ``[B, J]`` prismatic joints.
 
     Returns:
-        torch.Tensor: ``[B, J, F]`` positive units.
+        torch.Tensor: ``[B, J, F]`` positive units. Caches constant exponent
+        matrices by device/dtype on eager calls, without changing feature values.
+
+    Raises:
+        KeyError: The feature group is absent from the schema.
+        RuntimeError: Tensor shapes/devices are incompatible or allocation fails.
     """
-    revolute, prismatic_exponents = dimension_exponents(group)
     dtype, device = total_mass.dtype, total_mass.device
-    revolute = torch.tensor(revolute, dtype=dtype, device=device)
-    prismatic_exponents = torch.tensor(prismatic_exponents, dtype=dtype, device=device)
+    revolute, prismatic_exponents = prepare_physics_units(group, device, dtype)
     length = length.clamp_min(1e-6)
     logs = torch.stack(
         (total_mass.clamp_min(1e-9).log(), length.log(), 0.5 * (length / STANDARD_GRAVITY).log()), dim=-1
@@ -238,6 +275,8 @@ class PhysicsFeatureTokenizer(nn.Module):
             depend on them.
         mlp (nn.Sequential): Feature MLP.
         group_embedding (nn.Parameter): ``[hidden_size]`` group marker.
+        _scale_tensors (dict): Cached scale tensors keyed by device and dtype;
+            initialized outside compiled training to preserve CUDA Graph lifetimes.
     """
 
     def __init__(
@@ -271,6 +310,27 @@ class PhysicsFeatureTokenizer(nn.Module):
         )
         self.group_embedding = nn.Parameter(torch.zeros(hidden_size))
 
+    def prepare_scales(self, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+        """Prepare stable scale storage before compiling or capturing a forward.
+
+        Args:
+            device (torch.device): Device that will receive raw physics features.
+            dtype (torch.dtype): Floating dtype of those raw features.
+
+        Returns:
+            torch.Tensor: Cached ``[input_size]`` scales on device in dtype.
+            This process-local cache is not serialized in model checkpoints.
+            Calling before compilation prevents captured transient outputs from
+            being retained as permanent scale constants.
+        """
+        key = (device, dtype)
+        if key not in self._scale_tensors:
+            scales = torch.tensor(self.scales, dtype=dtype, device=device)
+            if torch.compiler.is_compiling():
+                return scales
+            self._scale_tensors[key] = scales
+        return self._scale_tensors[key]
+
     def scaled(self, features: torch.Tensor, units: torch.Tensor | None = None) -> torch.Tensor:
         """Return the asinh-scaled features the MLP reads (also the masked-modeling target).
 
@@ -283,10 +343,7 @@ class PhysicsFeatureTokenizer(nn.Module):
         """
         if units is not None:
             features = features / units
-        key = (features.device, features.dtype)
-        if key not in self._scale_tensors:
-            self._scale_tensors[key] = torch.tensor(self.scales, dtype=features.dtype, device=features.device)
-        scales = self._scale_tensors[key]
+        scales = self.prepare_scales(features.device, features.dtype)
         return torch.where(scales > 0, torch.asinh(features / torch.where(scales > 0, scales, 1)), features)
 
     def forward(self, features: torch.Tensor, units: torch.Tensor | None = None) -> torch.Tensor:
@@ -299,16 +356,7 @@ class PhysicsFeatureTokenizer(nn.Module):
         Returns:
             torch.Tensor: ``[batch, joints, hidden_size]`` tokens.
         """
-        if units is not None:
-            return self.mlp(self.scaled(features, units)) + self.group_embedding
-        key = (features.device, features.dtype)
-        if key not in self._scale_tensors:
-            self._scale_tensors[key] = torch.tensor(self.scales, dtype=features.dtype, device=features.device)
-        scales = self._scale_tensors[key]
-        scaled = torch.where(
-            scales > 0, torch.asinh(features / torch.where(scales > 0, scales, 1)), features
-        )
-        return self.mlp(scaled) + self.group_embedding
+        return self.mlp(self.scaled(features, units)) + self.group_embedding
 
 
 class PhysicsCrossAttention(nn.Module):

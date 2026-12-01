@@ -32,4 +32,19 @@ test -f "$PRETRAIN_CONFIG" || {
     exit 1
 }
 mkdir -p "$HF_HOME"
-"$PYTHON_BIN" scripts/train_physics_da_get.py "$PRETRAIN_CONFIG"
+# One torchrun launcher per node, one DDP worker per allocated GPU.
+# Override only if intentionally using a subset of the allocated devices.
+PRETRAIN_PROCESSES_PER_NODE="${PRETRAIN_PROCESSES_PER_NODE:-$("$PYTHON_BIN" -c 'import torch; print(torch.cuda.device_count())')}"
+if [[ ! "$PRETRAIN_PROCESSES_PER_NODE" =~ ^[1-9][0-9]*$ ]]; then
+    echo 'No allocated CUDA devices; check the Slurm GPU allocation.' >&2
+    exit 1
+fi
+pretrain_hosts="$(scontrol show hostnames "${SLURM_JOB_NODELIST:?Missing Slurm node list}")"
+export MASTER_ADDR="${MASTER_ADDR:-${pretrain_hosts%%$'\n'*}}"
+export MASTER_PORT="${MASTER_PORT:-$((20000 + SLURM_JOB_ID % 40000))}"
+export PYTHON_BIN PRETRAIN_CONFIG PRETRAIN_PROCESSES_PER_NODE
+srun --nodes="$SLURM_NNODES" --ntasks="$SLURM_NNODES" --ntasks-per-node=1 \
+    bash -c 'exec "$PYTHON_BIN" -m torch.distributed.run \
+        --nnodes="$SLURM_NNODES" --nproc-per-node="$PRETRAIN_PROCESSES_PER_NODE" \
+        --node-rank="$SLURM_NODEID" --master-addr="$MASTER_ADDR" --master-port="$MASTER_PORT" \
+        scripts/train_physics_da_get.py "$PRETRAIN_CONFIG"'

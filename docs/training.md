@@ -713,14 +713,169 @@ useful without extra flags:
 | `--logging_steps` | 50 | The `transformers` default of 500 leaves few points on a short run |
 | `--eval_strategy`, `--eval_steps` | `steps`, 500 | Gives a held-out curve during training. Evaluation is skipped when the data config has no eval split |
 
+### Checkpoint scheduling in the training JSON
+
+Checkpoint scheduling uses the standard Hugging Face fields. To save every
+1,000 optimizer updates, add these fields to your training JSON:
+
+```json
+{
+  "save_strategy": "steps",
+  "save_steps": 1000,
+  "save_total_limit": 3
+}
+```
+
+To save once per epoch instead:
+
+```json
+{
+  "save_strategy": "epoch",
+  "save_total_limit": 3
+}
+```
+
+These are fragments to merge into your existing training configuration.
+`save_steps` counts optimizer updates: with gradient accumulation of four, one
+save step includes four training microbatches per rank. Epoch scheduling ignores
+`save_steps`. Trainer can also save the final step for step-based scheduling.
+`save_total_limit` is optional; leaving it out retains all checkpoints. Its
+best-checkpoint retention rules remain those of Trainer. Checkpoints contain
+weights, optimizer, scheduler, random state, and Trainer state for resuming with
+`resume_from_checkpoint`. Final model saving still happens after training even
+with `save_strategy="no"`. Evaluation scheduling is controlled separately by
+`eval_strategy` and `eval_steps`; best-model loading requires compatible save
+and evaluation schedules, as validated by TrainingArguments.
+
+### Offline acceleration and cluster launch
+
+Set `"online_preprocessing": false` in the cluster training JSON to use the
+processed Arrow cache. Automatic CUDA compilation and packed tensor transport
+apply to both preprocessing modes. Offline batches coalesce overlapping Arrow
+history/label reads, preserving original sampler order, labels, and independent
+tensor ownership. Temporary read buffers are released after each worker batch;
+no new persistent cache format is required. Offline CUDA workers use `spawn` to
+avoid inheriting Arrow/CUDA thread locks after preprocessing.
+
+Single-GPU offline loss-only FP32 evaluation also transfers window-sized messages
+and replays evaluation CUDA graphs while retaining the original model batch size
+and final partial batch. Multi-rank DDP uses TorchInductor's `default` mode for
+kernel fusion and keeps the normal Accelerate evaluation sharding and DDP
+communication path. Single-device training uses `reduce-overhead` capture.
+Automatic compilation leaves explicit `torch_compile`, FSDP, and DeepSpeed setups
+under the framework's control. `PRETRAIN_COMPILE=0` disables automatic compilation.
+The inner model is compiled before framework wrapping, following the
+[PyTorch compiler guidance](https://docs.pytorch.org/docs/2.15/user_guide/torch_compiler/compile/programming_model.where_to_apply_compile.html).
+
+The Slurm launcher starts one `torchrun` agent per node and one DDP process per
+allocated GPU, using the allocation's node list for rendezvous. Submit from the
+repository root and select your cluster JSON explicitly:
+
+```bash
+PRETRAIN_CONFIG="$PWD/configs/pretraining/your_cluster_run.json" \
+    sbatch -A YOUR_ACCOUNT scripts/slurm/pretrain.sbatch
+```
+
+All nodes need the project, Python environment, data/cache paths, and output
+directory. Allocate CPUs for the workers across all ranks: four GPUs with eight
+workers per rank create 32 worker processes per node. Adjust Slurm resources to
+your queue. The per-device batch size, accumulation, precision, optimizer, and
+epoch count come from your JSON. Cluster throughput depends on its GPU model,
+storage, and interconnect; local single-GPU measurements do not establish cluster
+throughput or scaling.
+
+After preparing the processed cache, benchmark it without editing the original
+training JSON:
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+uv run python scripts/benchmark_pretraining.py configs/pretraining/your_cluster_run.json \
+    --offline --runtime-compile --steps 128 --warmup 16 --eval-episodes 32 \
+    --output-dir .cache/offline_benchmark
+```
+
 ### Data config
 
+Online pretraining now computes physics in windows instead of processing a
+whole trajectory for every random cache miss. With `online_preprocessing=true`,
+the training entry point defaults to 128 core frames per window and up to eight
+samples per window visit. These defaults require no edits to existing training
+JSON files. Model architecture, precision, microbatch size, gradient
+accumulation, learning rate, worker count, and epoch count are unchanged.
+
+Windows include the observation history plus extra temporal context for nested
+finite differences, inferred-contact stability, and next-frame targets. Random
+torque proposals reproduce the full episode's seeded draws. Derived tensors
+remain in the existing `online_cache_mb` RAM LRU; the compact trajectory cache
+format and cache key are unchanged, and no Arrow cache is created. One oversized
+window can exceed the LRU budget; preprocessing temporaries and worker overhead
+are additional RAM costs.
+
+Window sampling shuffles windows and their samples each epoch, mixes several
+active windows, and visits every indexed sample once before distributed batch
+padding. It changes within-batch correlations, so compare held-out losses when
+assessing learning quality. Temperature-weighted runs keep their weighted
+sampler automatically; explicitly combining nonzero
+`online_samples_per_window` with `sampling_alpha` is rejected. Accelerate still
+shards batches across ranks.
+
+Set `online_window_frames=0` and `online_samples_per_window=0` in a separate
+diagnostic config to compare the old whole-episode pipeline. To retain the
+original random sampler while using windows, set only
+`online_samples_per_window=0`. The Python `build_physics_datasets` API retains
+its whole-episode default unless `online_window_frames` is supplied explicitly.
+
+Use a bounded benchmark without editing the training JSON:
+
+```bash
+PRETRAIN_CPU_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+uv run python scripts/benchmark_pretraining.py \
+    configs/pretraining/local_selected_large.json \
+    --output-dir .cache/pretraining_benchmark --steps 128 --warmup 8 \
+    --runtime-compile --eval-episodes 32
+```
+
+The benchmark uses the real training entry point and preserves its model,
+optimizer, precision, batch size, accumulation, and workers. It changes run
+length and diagnostic output/logging, omits checkpoint scheduling and final model
+saving, and optionally evaluates a bounded held-out episode view with `--eval-episodes`,
+and writes `benchmark.json` with steady samples/second, per-step timings,
+sampled GPU utilization, and peak CUDA allocated/reserved memory. GPU telemetry
+uses `nvidia-smi` when supported; missing telemetry is reported explicitly. Do
+not run competing GPU jobs during a throughput comparison. Successful short
+benchmarks establish the tested memory envelope, not a guarantee for every
+future workload or a convergence result.
+
+Single-device CUDA online and offline runs automatically compile the model with TorchInductor
+and CUDA Graphs. The first real microbatch allocates used gradient buffers eagerly;
+later microbatches accumulate into the same buffers. This preserves accumulation
+and leaves unused gradients absent. The first step includes compilation. Compiler
+artifacts stay under the workspace's `.cache/` directory. `PRETRAIN_COMPILE=0`
+disables automatic compilation for diagnostics.
+
+Worker batches share one aligned byte storage, reducing IPC handles, pinning, and
+device copies without changing tensor values or dtypes. Loss-only single-device
+FP32 evaluation transfers complete window messages while retaining each original
+model microbatch, loss reduction, and final partial batch. Each worker can compute
+one future window in RAM. Fixed-shape evaluation forwards replay CUDA graphs;
+parameter storage or model configuration changes invalidate captures.
+`PRETRAIN_EVAL_GRAPHS=0` disables evaluation capture for diagnostics.
+
+On an RTX 5070 Ti, 512 optimizer steps with the unchanged local large configuration
+measured 773 training samples/second at 87.7% average GPU utilization after
+16 warmup steps. A 38,935-sample held-out view measured 1,171 samples/second
+at 93.9% utilization after warmup. Total device
+memory peaked near 6 GiB. Compilation, initial queue filling, checkpoints, and
+evaluation transitions can still briefly lower utilization. These are throughput
+measurements, not a full-training completion or convergence claim.
+
 For GPU input throughput, the selected large run config uses eight DataLoader
-workers, pinned memory, persistent workers, four prefetched batches per worker,
+workers, pinned memory, persistent workers, two prefetched batches per worker,
 and Accelerate's nonblocking device transfers. Persistent workers avoid
 restarting processes at epoch boundaries. The prefetch queue can hold up to
-32 batches per training process, so reduce `dataloader_prefetch_factor` to 2
-if host RAM or shared memory is constrained. More GPUs multiply this cost.
+16 batches per training process; the local configuration uses one prefetched
+message per worker. Window evaluation messages contain several original model
+batches. More GPUs multiply the host-memory cost.
 These options improve overlap but do not eliminate CPU work in the physics
 collator or shared-filesystem latency.
 
@@ -872,7 +1027,7 @@ columns that are concatenated in order.
 | `contact_detection`, `detected_contact_response` | Per-source inference method (overrides the data config), and `false` to give inferred contacts no response labels at all (dynamic gaits without contact data). |
 | `fps`, `episode_key`, `frame_key`, `max_episodes`, `smoothing_window`, `gravity`, `end_effectors` | Timing, grouping, size, smoothing, a constant gravity in the base frame, task-E frames. |
 
-Processed features and labels are cached as Hugging Face `datasets` Arrow files in
+By default, processed features and labels are cached as Hugging Face `datasets` Arrow files in
 `.cache/physics_data/<hash>/` (`model/training/frame_store.py`). The hash covers the config
 and the URDF contents, so the analytic dynamics run once per dataset rather than once per
 epoch. Episodes, not frames, are split between train and eval.
@@ -891,6 +1046,68 @@ change only the number of preprocessing processes; this does not change the
 cache key.
 Keep `rebuild_cache` set to `false` in the training JSON so pretraining reuses
 the cache prepared by this script.
+
+For limited disk space, enable online preprocessing in the **training run JSON**
+passed to `train_physics_da_get.py` (not the trajectory-source JSON):
+
+```json
+{
+  "online_preprocessing": true,
+  "online_cache_mb": 256
+}
+```
+
+Add these fields alongside `data_config`, `cache_dir`, and the other training
+arguments. `online_preprocessing` defaults to `false`; setting it to `false` or
+omitting it retains the Arrow pipeline. The selected large run enables it.
+`online_cache_mb` must be a positive integer and defaults to 256 MiB.
+
+Online mode prepares `cache_dir/online-<hash>/` with compact input trajectories
+(`trajectory-*.pt`), static robot records, and an episode index. It does **not**
+write derived physics features or labels to Arrow. Recorded data still need to
+be loaded/resampled initially, and simulated sources still generate their raw
+rollouts before training. These compact inputs use disk space in addition to
+any original downloads; online mode does not make source storage unnecessary.
+Completed sources are checkpointed, so interrupted input preparation resumes
+from the next unfinished source. Offline and online caches use separate
+directories. Existing offline caches remain on disk when switching modes.
+
+DataLoader workers compute physics features and labels when an episode is first
+requested. Each dataset view in each worker keeps an LRU cache of processed
+episodes; eviction triggers deterministic recomputation on the next request.
+The cache is empty after worker serialization or a process fork. With
+`dataloader_num_workers=0`, this work runs in the training process.
+`preprocess_workers` applies to offline preprocessing; online physics work uses
+`dataloader_num_workers`. `dataloader_persistent_workers=true` retains worker
+caches between epochs; prefetching overlaps preparation with GPU training.
+
+The processing unit is a **whole episode**, preserving the existing history,
+finite differences, contact margins, next-frame targets, and per-episode
+proposal seeds. Fetching a batch groups its requests by episode internally and
+restores sampler order afterward. It does not change the train/evaluation
+episode split, balancing weights, or which samples are drawn.
+
+`online_cache_mb` budgets retained processed tensors per dataset view per
+process, rather than total process RSS. Eight training workers with 256 MiB
+each can retain about 2 GiB of these tensors. Evaluation workers and distributed
+ranks have separate caches. At least one episode is retained even if it exceeds
+the budget; physics computation, raw trajectories, static records, and
+prefetched batches require additional memory. Preparation also holds one
+source's raw trajectories at a time. A long episode therefore still needs
+enough RAM for its full physics computation.
+
+With `target_normalization="physics"` in the data JSON, input preparation does
+not compute physics labels. With `"data_rms"`, an initial physics scan computes
+the same fixed per-robot statistics as offline mode, discarding derived tensors
+and keeping only the small statistics. Training still computes labels on
+demand. The preprocessing script accepts the same run JSON in either mode;
+in online mode it prepares only this compact cache (and RMS statistics when
+required), without warming worker caches.
+
+Online mode trades disk space for CPU work. Shuffled sampling across many
+episodes can cause frequent cache misses, and GPU throughput depends on the
+worker count, episode sizes, and available CPU resources. Increase the RAM
+budget when practical and use the throughput profiler before a long run.
 
 | File | Content |
 |---|---|

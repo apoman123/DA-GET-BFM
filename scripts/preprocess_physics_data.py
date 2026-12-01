@@ -1,8 +1,8 @@
-"""Build the processed-data cache used before physics pretraining.
+"""Prepare the selected offline or online cache before physics pretraining.
 
 Pass the same training JSON file to this script and ``train_physics_da_get.py``.
-The data config, cache directory, and worker count come from that file, so a
-later training run can reuse the cache without rebuilding it.
+The data config, cache directory, preprocessing mode, and worker/cache settings
+come from that file, so later training can reuse its selected input cache.
 """
 
 from __future__ import annotations
@@ -26,11 +26,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     Args:
         argv (Sequence[str] | None): Optional CLI arguments. The first argument
             is a pretraining JSON path; when omitted, use the selected large
-            configuration. ``--workers`` optionally overrides its positive
+            configuration, including online_preprocessing, online_cache_mb,
+            and online_window_frames. Window settings do not change raw caches.
+            ``--workers`` optionally overrides its positive offline
             preprocessing worker count.
 
     Returns:
-        None: Writes or reuses an Arrow cache and prints its dataset counts.
+        None: Writes or reuses an Arrow or compact trajectory cache and prints
+        dataset counts. Online mode computes features later during training.
 
     Raises:
         FileNotFoundError: The pretraining or referenced data config is missing.
@@ -71,11 +74,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     if config.get("rebuild_cache", False):
         raise ValueError("set rebuild_cache to false so training reuses this cache")
 
+    window_frames = config.get("online_window_frames")
+    if window_frames is None:
+        window_frames = 0
     datasets = build_physics_datasets(
         data_config,
         cache_dir=cache_dir,
         workers=workers,
         progress=True,
+        online_preprocessing=config.get("online_preprocessing", False),
+        online_cache_mb=config.get("online_cache_mb", 256),
+        online_window_frames=window_frames,
     )
     print(
         f"Preprocessing ready: {len(datasets.records)} embodiments, "

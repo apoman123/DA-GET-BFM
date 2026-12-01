@@ -96,6 +96,7 @@ from torch.utils.data import Dataset
 from model.centroidal import CENTROIDAL_COLUMNS, CENTROIDAL_GROUPS, CENTROIDAL_SIZE
 from model.dynamics import STANDARD_GRAVITY
 from model.embodiment import JointFeatureConfig, collate_embodiments
+from model.modeling_da_get import normalize_mass_matrix
 from model.physics import EPSILON, froude_scale_base_features
 from model.physics_schema import feature_names
 from model.tokenization_da_get import DaGetTokenizer
@@ -114,7 +115,13 @@ from model.training.frame_store import (
     as_episode_store,
     entry_complete,
 )
+from model.training.online_store import (
+    ONLINE_FORMAT,
+    OnlineEpisodes,
+    online_entry_complete,
+)
 from model.training.sources import SOURCE_TYPES, resolve_path
+from model.training.transport import PackedPhysicsBatch
 
 CACHE_VERSION = 8
 VARIABLE_LOCAL_SIZE = 5
@@ -628,55 +635,200 @@ def _write_entry(
         print(f"Processed-data cache ready: {entry}", file=sys.stderr, flush=True)
 
 
+def _write_online_entry(
+    entry: Path,
+    config: dict[str, Any],
+    base: Path | None,
+    feature_config: JointFeatureConfig,
+    control_dt: float | None,
+    progress: bool,
+    rebuild: bool,
+) -> None:
+    """Prepare compact trajectory inputs, checkpointing each completed source.
+
+    Whole raw episodes preserve all temporal context and proposal seeds. Only
+    ``data_rms`` requires a physics scan here; its derived tensors are discarded
+    after collecting normalization statistics.
+
+    Args:
+        entry (Path): Destination online cache directory.
+        config (dict[str, Any]): Validated data configuration and sources.
+        base (Path | None): Optional base directory for relative source paths.
+        feature_config (JointFeatureConfig): Static observation feature layout.
+        control_dt (float | None): Optional common timestep in seconds.
+        progress (bool): Whether to report source preparation on stderr.
+        rebuild (bool): Whether to discard any partial preparation first.
+
+    Returns:
+        None: Writes raw trajectories, records, index, and completion marker.
+
+    Raises:
+        ValueError: No source produces episodes or a checkpoint is invalid.
+        OSError: Source inputs or cache files cannot be read or written.
+    """
+    import shutil
+    from dataclasses import fields, replace
+
+    partial = entry.with_name(f"{entry.name}.incomplete")
+    if rebuild and partial.exists():
+        shutil.rmtree(partial)
+    if online_entry_complete(partial):
+        if entry.exists():
+            shutil.rmtree(entry)
+        partial.rename(entry)
+        return
+    partial.mkdir(parents=True, exist_ok=True)
+    checkpoint = partial / "checkpoint.json"
+    if checkpoint.is_file():
+        saved = json.loads(checkpoint.read_text())
+        completed_sources, metadata = saved["completed_sources"], saved["episodes"]
+        records = torch.load(partial / saved["records_file"], weights_only=False, map_location="cpu")
+    else:
+        completed_sources, metadata, records = 0, [], []
+    if not 0 <= completed_sources <= len(config["sources"]):
+        raise ValueError("online checkpoint source count does not match the data configuration")
+    for number in range(completed_sources, len(config["sources"])):
+        source = config["sources"][number]
+        if progress:
+            print(
+                f"Preparing online trajectories {number + 1}/{len(config['sources'])}: "
+                f"{source.get('name', source.get('type'))}", file=sys.stderr, flush=True,
+            )
+        source_records, trajectories = load_source(source, base, feature_config, control_dt)
+        offset = len(records)
+        records.extend(source_records)
+        options = _episode_options(config, source)
+        statistics = []
+        for trajectory in trajectories:
+            identity = len(metadata)
+            seed = int(config.get("seed", 0)) * 1_000_003 + identity
+            # Clone views so each file stores only this episode's input frames.
+            tensors = {
+                item.name: getattr(trajectory, item.name).detach().cpu().clone()
+                for item in fields(trajectory) if torch.is_tensor(getattr(trajectory, item.name))
+            }
+            compact = replace(trajectory, **tensors)
+            torch.save(compact, partial / f"trajectory-{identity:08d}.pt")
+            del compact, tensors
+            probes = trajectory.probe_torques
+            metadata.append({
+                "embodiment": offset + trajectory.embodiment,
+                "steps": len(trajectory.positions),
+                "variants": 1 + (probes.shape[1] if probes is not None else max(0, options["proposal_variants"])),
+                "dt": float(torch.tensor(trajectory.dt)),
+                "seed": seed,
+                "options": options,
+            })
+            if config.get("target_normalization", "data_rms") == "data_rms":
+                with torch.no_grad():
+                    episode = process_episode(source_records[trajectory.embodiment], trajectory, seed=seed, **options)
+                statistics.append((trajectory.embodiment, {key: value for key, value in episode.items() if key.startswith("_")}))
+                del episode
+        # Physics normalization does not use these data scales; initialize them
+        # to valid placeholders for other record consumers without a physics scan.
+        finalize_acceleration_scales(source_records, statistics)
+        records_file = f"records-{number + 1:06d}.pt"
+        torch.save(records, partial / records_file)
+        checkpoint_tmp = partial / "checkpoint.tmp"
+        checkpoint_tmp.write_text(json.dumps({
+            "completed_sources": number + 1, "episodes": metadata, "records_file": records_file,
+        }))
+        checkpoint_tmp.replace(checkpoint)
+        for old in partial.glob("records-*.pt"):
+            if old.name != records_file:
+                old.unlink()
+        del trajectories
+    if not metadata:
+        raise ValueError("the data config produced no episodes")
+    torch.save(records, partial / "records.pt")
+    (partial / "episodes.json").write_text(json.dumps(metadata))
+    (partial / "complete").write_text(ONLINE_FORMAT)
+    if entry.exists():
+        shutil.rmtree(entry)
+    partial.rename(entry)
+    for old in entry.glob("records-*.pt"):
+        old.unlink()
+    (entry / "checkpoint.json").unlink(missing_ok=True)
+
+
 def build_physics_datasets(
     config_source: str | Path | dict,
     cache_dir: str | Path | None = None,
     rebuild: bool = False,
     workers: int | None = None,
     progress: bool = False,
+    online_preprocessing: bool = False,
+    online_cache_mb: int = 256,
+    online_window_frames: int = 0,
 ) -> PhysicsDatasets:
-    """Load, process, cache, and split every source of a data config.
+    """Prepare and split sources using offline Arrow or online physics processing.
 
     Args:
         config_source (str | Path | dict): Data config path or dict.
-        cache_dir (str | Path | None): Override for the processed-data cache
+        cache_dir (str | Path | None): Override for the selected data cache
             directory; otherwise use the config's ``cache_dir`` or
             ``.cache/physics_data``. Relative paths use the working directory.
         rebuild (bool): Discard completed and partial cache entries and
             recompute every source.
         workers (int | None): Processes that build a missing cache entry
             (``default_preprocess_workers()`` when None; 1 for none). The entry is
-            the same for any number.
+            the same for any number. Only used by the offline Arrow pipeline.
         progress (bool): Whether to report preprocessing progress on standard
             error, including when a completed cache is reused.
+        online_preprocessing (bool): Optional mode that stores compact raw
+            trajectories and computes physics on demand in DataLoader workers.
+            Defaults to false, retaining the existing offline Arrow pipeline.
+        online_cache_mb (int): Positive processed-tensor LRU budget in MiB per
+            dataset view per process in online mode; defaults to 256. One
+            episode is always retained even when larger than this budget.
+        online_window_frames (int): Nonnegative core frames per online physics
+            window; zero retains whole-episode processing. Windows include
+            history and temporal halos and reuse existing raw trajectory caches.
 
     Returns:
         PhysicsDatasets: Datasets and records.
 
     Raises:
-        ValueError: A source type is unknown or the config has no sources.
+        ValueError: A source type is unknown, the config has no sources, or
+            online mode options are invalid.
         OSError: The cache directory cannot be locked or written.
     """
     config, base = load_data_config(config_source)
     if not config.get("sources"):
         raise ValueError("data config needs at least one source")
     check_data_config(config)
+    if online_preprocessing is not True and online_preprocessing is not False:
+        raise ValueError("online_preprocessing must be a boolean")
+    if isinstance(online_cache_mb, bool) or not isinstance(online_cache_mb, int) or online_cache_mb < 1:
+        raise ValueError("online_cache_mb must be a positive integer (MiB)")
+    if isinstance(online_window_frames, bool) or not isinstance(online_window_frames, int) or online_window_frames < 0:
+        raise ValueError("online_window_frames must be a nonnegative integer")
+    if online_window_frames and not online_preprocessing:
+        raise ValueError("online_window_frames requires online_preprocessing")
     feature_config = joint_feature_config(config.get("joint_features"))
     history = int(config.get("history_size", 3))
     control_dt = _optional_float(config.get("control_dt"))
     cache_root = Path(cache_dir or config.get("cache_dir") or ".cache/physics_data")
-    entry = cache_root / _cache_key(config, base)
-    if rebuild or not entry_complete(entry):
+    key = _cache_key(config, base)
+    entry = cache_root / (f"online-{key}" if online_preprocessing else key)
+    complete = online_entry_complete if online_preprocessing else entry_complete
+    if rebuild or not complete(entry):
         cache_root.mkdir(parents=True, exist_ok=True)
         with (cache_root / f"{entry.name}.lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            if rebuild or not entry_complete(entry):
-                _write_entry(entry, config, base, feature_config, control_dt, workers, progress, rebuild)
+            if rebuild or not complete(entry):
+                if online_preprocessing:
+                    _write_online_entry(entry, config, base, feature_config, control_dt, progress, rebuild)
+                else:
+                    _write_entry(entry, config, base, feature_config, control_dt, workers, progress, rebuild)
             elif progress:
-                print(f"Using processed-data cache: {entry}", file=sys.stderr, flush=True)
+                print(f"Using {'online trajectory' if online_preprocessing else 'processed-data'} cache: {entry}", file=sys.stderr, flush=True)
     elif progress:
-        print(f"Using processed-data cache: {entry}", file=sys.stderr, flush=True)
-    store = ProcessedEpisodes(entry)
+        print(f"Using {'online trajectory' if online_preprocessing else 'processed-data'} cache: {entry}", file=sys.stderr, flush=True)
+    store = OnlineEpisodes(
+        entry, online_cache_mb * (1 << 20),
+        window_frames=online_window_frames, history_size=history,
+    ) if online_preprocessing else ProcessedEpisodes(entry)
     records = store.records()
     episode_count = len(store)
     order = list(range(episode_count))
@@ -737,14 +889,14 @@ class PhysicsTrajectoryDataset(Dataset):
     With ``group_variants`` a sample is one (episode, frame) with the labels of
     all its variants stacked, so the encoder runs once per state (proposal D2).
 
-    The episodes are a ``ProcessedEpisodes`` view of the Arrow cache (each sample
-    reads only its frames) or ``(embodiment, episode)`` pairs in memory.
+    Episodes use an Arrow cache, an online trajectory store, or processed pairs
+    in memory. Online stores compute physics in the process fetching samples.
     """
 
     def __init__(
         self,
         records: Sequence[EmbodimentRecord],
-        episodes: ProcessedEpisodes | MemoryEpisodes | Sequence[tuple[int, dict[str, torch.Tensor]]],
+        episodes: ProcessedEpisodes | MemoryEpisodes | OnlineEpisodes | Sequence[tuple[int, dict[str, torch.Tensor]]],
         history_size: int,
         include_probes: bool = True,
         group_variants: bool = False,
@@ -753,11 +905,15 @@ class PhysicsTrajectoryDataset(Dataset):
 
         Args:
             records (Sequence[EmbodimentRecord]): Embodiments.
-            episodes: ``ProcessedEpisodes``, ``MemoryEpisodes`` or ``(embodiment,
-                processed episode)`` pairs.
+            episodes (ProcessedEpisodes | MemoryEpisodes | OnlineEpisodes | Sequence):
+                Episode store or ``(embodiment, processed episode)`` pairs.
             history_size (int): Observation history length H.
             include_probes (bool): Also index probe variants.
             group_variants (bool): One sample per state with all its variants.
+
+        Returns:
+            None: Stores episode metadata and builds a compact sample index
+            without processing online episodes or reading Arrow frame tensors.
         """
         self.records = list(records)
         self.episodes = as_episode_store(episodes)
@@ -773,6 +929,45 @@ class PhysicsTrajectoryDataset(Dataset):
     def __len__(self) -> int:
         """Return the number of samples."""
         return len(self.index)
+
+    def __getitems__(self, items: list[int]) -> list[dict[str, Any]]:
+        """Fetch samples with online locality or coalesced offline Arrow reads.
+
+        Grouping avoids recomputing an evicted episode or window when several
+        items in a batch refer to it. Offline reads merge overlapping history and
+        label ranges without changing sample order or retaining a cross-batch cache.
+
+        Args:
+            items (list[int]): Sample indices selected by the DataLoader.
+
+        Returns:
+            list[dict[str, Any]]: Unpadded samples in exactly the requested order.
+
+        Raises:
+            IndexError: A sample index is outside this dataset.
+            OSError: A trajectory or Arrow file cannot be read.
+            ValueError: An online trajectory has invalid physics inputs.
+        """
+        if isinstance(self.episodes, ProcessedEpisodes):
+            with self.episodes.batch_reads(
+                [(self.index[item][0], self.index[item][1]) for item in items],
+                self.history_size, HISTORY_KEYS,
+                (*PER_FRAME_KEYS, *OPTIONAL_FRAME_KEYS, *PER_VARIANT_KEYS,
+                 *PER_VARIANT_FLAGS, *FRAME_FLAG_KEYS),
+            ):
+                return [self[item] for item in items]
+        if not isinstance(self.episodes, OnlineEpisodes):
+            return [self[item] for item in items]
+        width = self.episodes.window_frames
+        order = sorted(
+            range(len(items)),
+            key=lambda position: (
+                self.index[items[position]][0],
+                self.index[items[position]][1] // width if width else 0,
+            ),
+        )
+        samples = {position: self[items[position]] for position in order}
+        return [samples[position] for position in range(len(items))]
 
     def embodiment_of(self, item: int) -> int:
         """Return the embodiment index of a sample (for balanced sampling)."""
@@ -810,11 +1005,24 @@ class PhysicsTrajectoryDataset(Dataset):
         return target, mask
 
     def __getitem__(self, item: int) -> dict[str, Any]:
-        """Return one unpadded sample."""
+        """Read one unpadded sample using only its online window when enabled.
+
+        Args:
+            item (int): Sample index; negative indices count from the end.
+
+        Returns:
+            dict[str, Any]: History, labels, and masks with independent storage
+            from online caches. Offline storage retains its existing behavior.
+
+        Raises:
+            IndexError: The sample does not exist.
+            OSError: A trajectory or Arrow shard cannot be read.
+            ValueError: Physics inputs are invalid.
+        """
         episode_index, step, variant = self.index[item]
         store = self.episodes
         embodiment = self._embodiments[episode_index]
-        available = store.keys(episode_index)
+        available = store.keys(episode_index, step) if isinstance(store, OnlineEpisodes) else store.keys(episode_index)
         first = max(step - self.history_size, 0)
         block = store.frames(episode_index, first, step + 1, HISTORY_KEYS)
         frames = torch.arange(step - self.history_size + 1, step + 1).clamp_min(0)
@@ -973,6 +1181,11 @@ class PhysicsDataCollator:
     Per-variant tasks (FD, ID, motor, effect) have one row per action variant;
     ``variant_rows`` gives the state row of each. Without grouped samples it is
     ``arange(batch)``.
+
+    Attributes:
+        _pack_transport (bool): Internal Trainer opt-in for packing worker
+            outputs by dtype. Direct calls and graph-bearing rollout batches
+            keep the ordinary dictionary API.
     """
 
     def __init__(
@@ -988,10 +1201,18 @@ class PhysicsDataCollator:
             history_size (int): Observation history length.
             settings (CollatorSettings | None): Label weights and response
                 sampling; defaults if None.
+
+        Returns:
+            None: Retains static records and prepares CPU normalization scales;
+            packed worker transport starts disabled until enabled by Trainer.
+
+        Raises:
+            IndexError: records is empty.
         """
         self.records = list(records)
         self.history_size = history_size
         self.settings = settings or CollatorSettings()
+        self._pack_transport = False
         feature_size = self.records[0].joint_features.shape[1]
         self.token_builder = DaGetTokenizer(
             fixed_local_size=feature_size,
@@ -1090,14 +1311,21 @@ class PhysicsDataCollator:
                 valid[..., index] = False
         return rigid, actuator, dynamics, root, labels, valid
 
-    def __call__(self, samples: Sequence[dict[str, Any]]) -> dict[str, torch.Tensor]:
-        """Collate samples.
+    def __call__(self, samples: Sequence[dict[str, Any]]) -> dict[str, torch.Tensor] | PackedPhysicsBatch:
+        """Collate and validate physics samples on the CPU before device transfer.
 
         Args:
             samples (Sequence[dict]): Dataset items.
 
         Returns:
-            dict[str, torch.Tensor]: Batch for ``DaGetForPhysicsPretraining.forward``.
+            dict[str, torch.Tensor] | PackedPhysicsBatch: Model tensors; Trainer
+            worker processes can pack them into a few dtype buffers for transport.
+            Direct calls retain the ordinary dictionary API.
+            Nonempty masks and finite, symmetric mass matrices with positive
+            valid diagonals have been checked before training skips GPU value checks.
+
+        Raises:
+            ValueError: A sample has no valid joints or an invalid mass matrix.
         """
         settings = self.settings
         embodiments = [sample["embodiment"] for sample in samples]
@@ -1138,6 +1366,11 @@ class PhysicsDataCollator:
         peak = per_record("peak", 1.0)
         continuous = per_record("continuous", 1.0)
         mass_matrix = stack("mass_matrix", dims=2).float()
+        if not bool(mask.any(dim=1).all()):
+            raise ValueError("each batch item must contain at least one valid joint")
+        # Keep the same value checks as the encoder, but in DataLoader workers
+        # rather than synchronizing the GPU on every forward pass.
+        normalize_mass_matrix(mass_matrix, mask, EPSILON)
         floating = flags("floating_base")
         gravity = STANDARD_GRAVITY
         if physics_scaling:
@@ -1314,4 +1547,6 @@ class PhysicsDataCollator:
             batch_out["sysid_target"], batch_out["sysid_mask"] = sysid
         if settings.include_graphs:
             batch_out["structure"] = structure
+        if self._pack_transport and torch.utils.data.get_worker_info() is not None and not settings.include_graphs:
+            return PackedPhysicsBatch(batch_out)
         return batch_out

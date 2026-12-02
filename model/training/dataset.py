@@ -104,6 +104,7 @@ from model.training.episodes import (
     BASE_FEATURE_SIZE,
     TORQUE_SOURCES,
     EmbodimentRecord,
+    exp_rotation,
     finalize_acceleration_scales,
     process_episode,
 )
@@ -123,7 +124,7 @@ from model.training.online_store import (
 from model.training.sources import SOURCE_TYPES, resolve_path
 from model.training.transport import PackedPhysicsBatch
 
-CACHE_VERSION = 8
+CACHE_VERSION = 9
 VARIABLE_LOCAL_SIZE = 5
 VARIABLE_GLOBAL_SIZE = BASE_FEATURE_SIZE
 FD_TORQUE_CLIP = 5.0
@@ -325,9 +326,23 @@ class PhysicsDatasets:
     sampling: dict = field(default_factory=dict)
     subset_report: dict[str, Any] | None = None
 
-    def collator(self) -> PhysicsDataCollator:
-        """Return a collator for these datasets."""
-        return PhysicsDataCollator(self.records, self.history_size, self.settings)
+    def collator(self, fd_statistics: dict | None = None) -> PhysicsDataCollator:
+        """Build the data collator with optional training-only FD statistics.
+
+        Args:
+            fd_statistics (dict | None): Optional source mapping with positive
+                anchor_scale, probe_scale, and source_weight floats.
+
+        Returns:
+            PhysicsDataCollator: CPU batch builder; paired metadata is emitted
+            only when statistics are supplied. Existing cache files are unchanged.
+
+        Raises:
+            ValueError: Supplied statistics contain missing or invalid values.
+        """
+        return PhysicsDataCollator(
+            self.records, self.history_size, self.settings, fd_statistics
+        )
 
     @property
     def token_size(self) -> int:
@@ -381,6 +396,7 @@ def _episode_options(config: dict[str, Any], source: dict[str, Any]) -> dict[str
         "contact_detection": str(source.get("contact_detection", config.get("contact_detection", "dynamics"))),
         "detected_contact_response": bool(source.get("detected_contact_response", True)),
         "min_contact_confidence": float(config.get("min_contact_confidence", 3.0)),
+        "include_fd_context": bool(config.get("fd_context", False)),
     }
 
 
@@ -804,6 +820,24 @@ def build_physics_datasets(
     if not config.get("sources"):
         raise ValueError("data config needs at least one source")
     check_data_config(config)
+    if config.get("prepared_cache"):
+        if online_preprocessing:
+            raise ValueError("prepared_cache is an offline selected-episode cache; use online_preprocessing=false")
+        from model.training.subset_cache import _load_entry
+
+        prepared = Path(config["prepared_cache"])
+        if not entry_complete(prepared):
+            raise ValueError(f"Prepared effect cache is incomplete: {prepared}; run scripts/repair_effect_cache.py first")
+        manifest = json.loads((prepared / "subset_manifest.json").read_text())
+        fingerprint = _cache_key({key: value for key, value in config.items() if key != "prepared_cache"}, base)
+        if manifest.get("effect_repair", {}).get("data_key") != fingerprint:
+            raise ValueError("Prepared effect cache does not match this data configuration")
+        if subset_config is not None:
+            from model.training.subsets import load_subset_configuration
+
+            if manifest["selection"] != load_subset_configuration(subset_config):
+                raise ValueError("Prepared effect cache does not match subset_config")
+        return _load_entry(prepared, config)
     if online_preprocessing is not True and online_preprocessing is not False:
         raise ValueError("online_preprocessing must be a boolean")
     if isinstance(online_cache_mb, bool) or not isinstance(online_cache_mb, int) or online_cache_mb < 1:
@@ -874,7 +908,9 @@ PER_FRAME_KEYS = (
     "fk_rotation",
     "response_operator",
 )
-OPTIONAL_FRAME_KEYS = ("centroidal", "centroidal_valid", "positions", "velocities")
+OPTIONAL_FRAME_KEYS = ("centroidal", "centroidal_valid", "positions", "velocities",
+                       "effect_current_linear_velocity", "effect_current_angular_velocity",
+                       "fd_external_wrench", "fd_external_wrench_known", "fd_contact_context")
 PER_VARIANT_KEYS = (
     "applied_torque",
     "acceleration",
@@ -1144,6 +1180,8 @@ class CollatorSettings:
         include_graphs (bool): Add the padded ``EmbodimentBatch`` as ``structure``
             (needed by the differentiable-rollout effect head).
         control_dt (float | None): The config's control period (for the layout).
+        fd_context (bool): Emit observed FD-only environmental context and
+            availability masks; false retains legacy batch inputs.
     """
 
     measured_torque_weight: float = 0.0
@@ -1154,6 +1192,7 @@ class CollatorSettings:
     spec_noise: dict[str, tuple[float, float]] | None = None
     include_graphs: bool = False
     control_dt: float | None = None
+    fd_context: bool = False
 
     def __post_init__(self) -> None:
         """Validate values."""
@@ -1183,6 +1222,7 @@ class CollatorSettings:
             None if not noise else {key: (float(value[0]), float(value[1])) for key, value in noise.items()},
             bool(config.get("include_graphs", False)),
             _optional_float(config.get("control_dt")),
+            bool(config.get("fd_context", False)),
         )
 
 
@@ -1202,6 +1242,8 @@ class PhysicsDataCollator:
         _pack_transport (bool): Internal Trainer opt-in for packing worker
             outputs by dtype. Direct calls and graph-bearing rollout batches
             keep the ordinary dictionary API.
+        _fd_statistics (dict | None): Optional source-keyed training scales and
+            weights for grouped FD pairs; None preserves the legacy batch schema.
     """
 
     def __init__(
@@ -1209,6 +1251,7 @@ class PhysicsDataCollator:
         records: Sequence[EmbodimentRecord],
         history_size: int,
         settings: CollatorSettings | None = None,
+        fd_statistics: dict | None = None,
     ) -> None:
         """Precompute per-embodiment scales.
 
@@ -1217,6 +1260,9 @@ class PhysicsDataCollator:
             history_size (int): Observation history length.
             settings (CollatorSettings | None): Label weights and response
                 sampling; defaults if None.
+            fd_statistics (dict | None): Optional source-to-dict mapping with
+                positive finite anchor_scale, probe_scale and source_weight.
+                Enables executed/probe pairing metadata; defaults to None.
 
         Returns:
             None: Retains static records and prepares CPU normalization scales;
@@ -1224,11 +1270,21 @@ class PhysicsDataCollator:
 
         Raises:
             IndexError: records is empty.
+            ValueError: FD statistics lack positive finite scale/weight fields.
         """
         self.records = list(records)
         self.history_size = history_size
         self.settings = settings or CollatorSettings()
         self._pack_transport = False
+        self._fd_statistics = fd_statistics or None
+        for values in (self._fd_statistics or {}).values():
+            for key in ("anchor_scale", "probe_scale", "source_weight"):
+                if (
+                    key not in values
+                    or not math.isfinite(values[key])
+                    or values[key] <= 0
+                ):
+                    raise ValueError(f"FD statistics need positive finite {key}")
         feature_size = self.records[0].joint_features.shape[1]
         self.token_builder = DaGetTokenizer(
             fixed_local_size=feature_size,
@@ -1266,6 +1322,63 @@ class PhysicsDataCollator:
         fraction = torch.exp(torch.empty(peak.shape).uniform_(math.log(low), math.log(high)))
         sign = torch.randint(0, 2, peak.shape).float() * 2 - 1
         return torch.where(actuated, sign * fraction * peak, torch.zeros_like(peak))
+
+    def _fd_metadata(
+        self,
+        rows: list[int],
+        records: Sequence[EmbodimentRecord],
+        samples: Sequence[dict[str, Any]],
+        base_mask: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        """Map grouped variants to executed anchors and fixed training statistics.
+
+        Args:
+            rows (list[int]): V flattened variant-to-state indices.
+            records (Sequence[EmbodimentRecord]): B unpadded robot records.
+            samples (Sequence[dict]): B dataset samples; all must group variants.
+            base_mask (Tensor): Boolean [V] eligible base-acceleration labels.
+
+        Returns:
+            dict[str, Tensor]: Pair references/source indices as int64 [V],
+            probe flags as bool [V], and source weights/scales as float32 [V].
+            Metadata affects only the objective, never the prediction inputs.
+
+        Raises:
+            ValueError: Variants are ungrouped or an eligible source lacks statistics.
+        """
+        if not all(sample.get("grouped") for sample in samples):
+            raise ValueError("Paired FD needs group_variants=true")
+        statistics = self._fd_statistics
+        sources = {name: index for index, name in enumerate(sorted(statistics))}
+        first, counters = {}, {}
+        reference, probe, source_index = [], [], []
+        weights, anchor_scales, probe_scales = [], [], []
+        for variant, state in enumerate(rows):
+            first.setdefault(state, variant)
+            number = counters.get(state, 0)
+            counters[state] = number + 1
+            name = records[state].name.split("/")[0]
+            if name not in statistics and bool(base_mask[variant]):
+                raise ValueError(
+                    f"No training FD statistics for eligible source {name}"
+                )
+            values = statistics.get(
+                name, {"source_weight": 1., "anchor_scale": 1., "probe_scale": 1.}
+            )
+            reference.append(first[state])
+            probe.append(number > 0)
+            source_index.append(sources.get(name, -1))
+            weights.append(values["source_weight"])
+            anchor_scales.append(values["anchor_scale"])
+            probe_scales.append(values["probe_scale"])
+        return dict(
+            fd_reference_rows=torch.tensor(reference, dtype=torch.long),
+            fd_is_probe=torch.tensor(probe, dtype=torch.bool),
+            fd_source_index=torch.tensor(source_index, dtype=torch.long),
+            fd_source_weight=torch.tensor(weights, dtype=torch.float32),
+            fd_anchor_scale=torch.tensor(anchor_scales, dtype=torch.float32),
+            fd_probe_scale=torch.tensor(probe_scales, dtype=torch.float32),
+        )
 
     @staticmethod
     def _variants(samples: Sequence[dict[str, Any]]) -> tuple[list[int], list[dict[str, Any]]]:
@@ -1344,6 +1457,8 @@ class PhysicsDataCollator:
             ValueError: A sample has no valid joints or an invalid mass matrix.
         """
         settings = self.settings
+        if getattr(self, "_fd_statistics", None) and not all(sample.get("grouped") for sample in samples):
+            raise ValueError("Paired FD needs group_variants=true")
         embodiments = [sample["embodiment"] for sample in samples]
         records = [self.records[index] for index in embodiments]
         graphs = [record.graph for record in records]
@@ -1543,6 +1658,27 @@ class PhysicsDataCollator:
             "contact_target": stack("contact_target").float(),
             "contact_mask": stack("contact_mask", fill=False) & mask,
         }
+        if settings.fd_context:
+            from model.fd_context import FD_CONTACT_SIZE, normalize_fd_context
+
+            wrench = torch.stack([sample.get("fd_external_wrench", torch.zeros(6)) for sample in samples]).float()
+            wrench_known = torch.tensor([bool(sample.get("fd_external_wrench_known", False)) for sample in samples])
+            contact = _pad([sample.get("fd_contact_context", torch.zeros(graph.num_joints, FD_CONTACT_SIZE))
+                            for sample, graph in zip(samples, graphs)], joints).float()
+            batch_out["fd_context"] = normalize_fd_context(
+                wrench, wrench_known, contact, root[:, ROOT_TOTAL_MASS_COLUMN], lengths,
+            )
+        if all("effect_current_linear_velocity" in sample
+               and "effect_current_angular_velocity" in sample for sample in samples):
+            linear = stack("effect_current_linear_velocity").float()[index]
+            angular = stack("effect_current_angular_velocity").float()[index]
+            period = dts[index, None, None]
+            batch_out.update(
+                effect_reference_delta_position=linear * period / effect_scale_rows[:, None, None, 0],
+                effect_reference_rotation=exp_rotation(angular * period) @ batch_out["fk_rotation"][index],
+                effect_reference_linear_velocity=linear / effect_scale_rows[:, None, None, 1],
+                effect_reference_angular_velocity=angular / effect_scale_rows[:, None, None, 2],
+            )
         if all("centroidal" in sample for sample in samples):
             # C3. centroidal quantities, dimensionless
             groups = torch.stack([sample["centroidal_valid"] for sample in samples])
@@ -1561,6 +1697,8 @@ class PhysicsDataCollator:
             batch_out["base_twist"] = torch.where(known, twist, torch.zeros_like(twist))
         if sysid is not None:
             batch_out["sysid_target"], batch_out["sysid_mask"] = sysid
+        if getattr(self, "_fd_statistics", None):
+            batch_out.update(self._fd_metadata(rows, records, samples, batch_out["fd_base_mask"]))
         if settings.include_graphs:
             batch_out["structure"] = structure
         if self._pack_transport and torch.utils.data.get_worker_info() is not None and not settings.include_graphs:

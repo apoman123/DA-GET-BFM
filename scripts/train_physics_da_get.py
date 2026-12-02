@@ -35,6 +35,7 @@ Runs are recorded in TensorBoard under ``<output_dir>/runs/``. Watch them with
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from dataclasses import dataclass, field
@@ -54,6 +55,7 @@ from model.pretraining import (  # noqa: E402
 from model.training import PhysicsPretrainingTrainer, build_physics_datasets  # noqa: E402
 from model.training.profiling import PretrainingProfiler  # noqa: E402
 from model.training.sampling import sample_groups, temperature_weights  # noqa: E402
+from scripts.pretraining_resume import resolve_resume  # noqa: E402
 
 
 @dataclass
@@ -91,6 +93,14 @@ class ModelArguments:
         interface_rank (int): Factor rank of the structured physics operator.
         acceleration_metric (str): Euclidean or mass-weighted error metric.
         effect_mode (str): Direct head or differentiable rollout effect.
+        effect_prediction_mode (str): Legacy absolute prediction or residual
+            prediction around the current-state constant-twist baseline.
+        fd_context_mode (str): none (legacy) or observed FD-only context.
+        fd_angular_calibration (bool): Enable causal angular gain/offset correction.
+        fd_calibration_hidden_size (int): Positive angular-calibration MLP width.
+        fd_base_loss (str): mse or paired robust angular anchor/change objective.
+        fd_statistics_file (str | None): Optional JSON path containing source
+            anchor_scale, probe_scale and source_weight training statistics.
         contact_head (bool): Train the contact-probability head.
         centroidal_head (bool): Train the centroidal-physics head.
         sysid_head (bool): Train the specification-deviation head.
@@ -139,6 +149,12 @@ class ModelArguments:
     interface_rank: int = field(default=64, metadata={"help": "B1: columns of the operator factors."})
     acceleration_metric: str = field(default="euclidean", metadata={"help": "A1: 'euclidean' or 'mass' (Gauss metric)."})
     effect_mode: str = field(default="head", metadata={"help": "B1: 'head' or 'rollout' (adds the rollout loss)."})
+    effect_prediction_mode: str = field(default="absolute", metadata={"help": "Effect head: absolute (legacy) or residual (requires rebuilt current-state labels)."})
+    fd_context_mode: str = field(default="none", metadata={"help": "FD-only environment inputs: none (legacy) or observed with availability masks."})
+    fd_angular_calibration: bool = field(default=False, metadata={"help": "Enable causal angular readout correction."})
+    fd_calibration_hidden_size: int = field(default=256, metadata={"help": "Positive angular calibration width."})
+    fd_base_loss: str = field(default="mse", metadata={"help": "mse or paired angular objective."})
+    fd_statistics_file: str | None = field(default=None, metadata={"help": "Training-only FD source statistics JSON; optional for saved calibrated init."})
     contact_head: bool = field(default=False, metadata={"help": "C2: contact-probability head."})
     centroidal_head: bool = field(default=False, metadata={"help": "C3: centroidal head."})
     sysid_head: bool = field(default=False, metadata={"help": "E1: spec-deviation head (needs spec_noise in the data config)."})
@@ -177,6 +193,11 @@ class DataArguments:
             group size, at most the microbatch size. None selects up to eight
             for uniformly sampled online windows, otherwise zero. Zero retains
             the original sampler; positive values require sampling_alpha=null.
+        offline_samples_per_window (int | None): Optional Arrow locality group size;
+            None selects approximately 32 active windows for uniform offline training. Zero keeps
+            the original sampler. Does not change epoch sample coverage.
+        offline_window_frames (int): Positive Arrow core frames per read window.
+        offline_cache_mb (int): Nonnegative Arrow read-cache MiB per worker.
         profile_steps (int): Active optimizer steps to profile after two setup
             steps; zero disables profiling. Must be nonnegative.
     """
@@ -198,6 +219,9 @@ class DataArguments:
     online_samples_per_window: int | None = field(
         default=None, metadata={"help": "Samples per window visit; default up to 8 for uniform online windows."},
     )
+    offline_samples_per_window: int | None = field(default=None, metadata={"help": "Arrow locality samples per visit; auto targets 32 active windows, zero disables."})
+    offline_window_frames: int = field(default=128, metadata={"help": "Positive Arrow read/locality core window size."})
+    offline_cache_mb: int = field(default=256, metadata={"help": "Nonnegative processed Arrow RAM cache MiB per worker."})
     preprocess_workers: int | None = field(
         default=None,
         metadata={"help": "Processes that build the cache (default: half the cores, at most 16; 1 for none)."},
@@ -296,10 +320,34 @@ def main() -> None:
         RuntimeError: require_cuda is true but Trainer selected a non-CUDA device.
     """
     parser = HfArgumentParser((ModelArguments, DataArguments, PretrainingArguments))
-    if len(sys.argv) == 2 and sys.argv[1].endswith(".json"):
-        model_args, data_args, training_args = parser.parse_json_file(sys.argv[1])
+    if len(sys.argv) >= 2 and sys.argv[1].endswith(".json"):
+        launcher = argparse.ArgumentParser(description=__doc__)
+        launcher.add_argument("config")
+        launcher.add_argument("--resume", help="auto, off, or a complete checkpoint directory")
+        options = launcher.parse_args()
+        model_args, data_args, training_args = parser.parse_json_file(options.config)
+        if options.resume is not None:
+            training_args.resume_from_checkpoint = resolve_resume(options.resume, training_args.output_dir)
     else:
         model_args, data_args, training_args = parser.parse_args_into_dataclasses()
+    if training_args.resume_from_checkpoint is True:
+        training_args.resume_from_checkpoint = resolve_resume("auto", training_args.output_dir)
+    if training_args.resume_from_checkpoint:
+        saved_config = json.loads(
+            (Path(training_args.resume_from_checkpoint) / "config.json").read_text()
+        )
+        saved_mode = saved_config.get("effect_prediction_mode", "absolute")
+        for key, default in (("fd_base_loss", "mse"), ("fd_angular_calibration", False)):
+            if saved_config.get(key, default) != getattr(model_args, key):
+                raise ValueError(f"Checkpoint {key} differs; initialize the repaired profile from prepared model weights")
+        if saved_config.get("fd_context_mode", "none") != model_args.fd_context_mode:
+            raise ValueError("Checkpoint fd_context_mode differs from this profile; use a matching profile or start the context-enabled run from scratch")
+        if saved_mode != model_args.effect_prediction_mode:
+            raise ValueError(
+                f"Checkpoint effect_prediction_mode={saved_mode} does not match "
+                f"the requested {model_args.effect_prediction_mode}. Use a matching "
+                "profile or start the repaired profile with --resume off."
+            )
     if data_args.require_cuda and training_args.device.type != "cuda":
         raise RuntimeError(
             "require_cuda=true but Trainer selected a non-CUDA device. "
@@ -357,6 +405,13 @@ def main() -> None:
     )
     if model_args.init_from:
         model = DaGetForPhysicsPretraining.from_pretrained(model_args.init_from)
+        for key in ("fd_base_loss", "fd_angular_calibration", "fd_calibration_hidden_size"):
+            if getattr(model.config, key) != getattr(model_args, key):
+                raise ValueError(f"init_from {key} differs from profile; use a matching prepared model")
+        if model.config.effect_prediction_mode != model_args.effect_prediction_mode:
+            raise ValueError("init_from effect prediction mode differs from the requested profile; use matching weights or retrain from scratch")
+        if model.config.fd_context_mode != model_args.fd_context_mode:
+            raise ValueError("init_from FD context mode differs from the requested profile")
         if model.config.encoder["input_size"] != datasets.token_size:
             raise ValueError("checkpoint token size does not match the data config")
     else:
@@ -386,6 +441,12 @@ def main() -> None:
             interface_rank=model_args.interface_rank,
             acceleration_metric=model_args.acceleration_metric,
             effect_mode=model_args.effect_mode,
+            effect_prediction_mode=model_args.effect_prediction_mode,
+            fd_context_mode=model_args.fd_context_mode,
+            fd_angular_calibration=model_args.fd_angular_calibration,
+            fd_calibration_hidden_size=model_args.fd_calibration_hidden_size,
+            fd_base_loss=model_args.fd_base_loss,
+            fd_statistics=json.loads(Path(model_args.fd_statistics_file).read_text()) if model_args.fd_statistics_file else None,
             use_contact_head=model_args.contact_head,
             use_centroidal_head=model_args.centroidal_head,
             use_sysid_head=model_args.sysid_head,
@@ -393,6 +454,9 @@ def main() -> None:
         )
         model = DaGetForPhysicsPretraining(config)
     print(f"parameters: {sum(parameter.numel() for parameter in model.parameters()) / 1e6:.2f}M")
+    print(f"Effect prediction: {model.config.effect_prediction_mode}", flush=True)
+    print(f"FD context: {model.config.fd_context_mode}", flush=True)
+    print(f"FD angular objective: {model.config.fd_base_loss}", flush=True)
     if model.config.effect_mode == "rollout":
         datasets.settings.include_graphs = True
     weights = None
@@ -414,11 +478,18 @@ def main() -> None:
         args=training_args,
         train_dataset=datasets.train,
         eval_dataset=datasets.eval,
-        data_collator=datasets.collator(),
+        data_collator=datasets.collator(model.config.fd_statistics or None),
         sample_weights=weights,
         online_samples_per_window=samples_per_window,
+        offline_samples_per_window=data_args.offline_samples_per_window,
+        offline_window_frames=data_args.offline_window_frames,
+        offline_cache_mb=data_args.offline_cache_mb,
         callbacks=[PretrainingProfiler(data_args.profile_steps)] if data_args.profile_steps else None,
     )
+    if not data_args.online_preprocessing:
+        print(f"Offline Arrow: {trainer.offline_samples_per_window} samples/window visit, "
+              f"{data_args.offline_window_frames} frames/window, "
+              f"{data_args.offline_cache_mb if trainer.offline_samples_per_window else 0} MiB train cache/worker", flush=True)
     if "tensorboard" in training_args.report_to:
         print(f"TensorBoard: uv run tensorboard --logdir {training_args.output_dir}")
     trainer.train(resume_from_checkpoint=training_args.resume_from_checkpoint)

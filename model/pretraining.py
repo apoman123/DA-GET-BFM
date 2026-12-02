@@ -92,6 +92,7 @@ References:
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, fields, replace
 from typing import Any
 
@@ -103,6 +104,13 @@ from transformers.utils import ModelOutput
 
 from model.centroidal import CENTROIDAL_SIZE
 from model.configuration_da_get import DaGetConfig
+from model.fd_context import FD_CONTEXT_SIZE
+from model.fd_training import (
+    FdAngularCalibration,
+    command_reference_index,
+    grouped_angular_statistics,
+    paired_angular_objective,
+)
 from model.modeling_da_get import (
     LENGTH_INDEX,
     MASKABLE_GROUPS,
@@ -153,6 +161,17 @@ class DaGetPhysicsPretrainingConfig(PretrainedConfig):
             represent any symmetric positive semidefinite joint block.
         acceleration_metric (str): ``euclidean`` or ``mass`` (A1).
         effect_mode (str): ``head`` or ``rollout`` (B1, [H]).
+        effect_prediction_mode (str): ``absolute`` (legacy default) or
+            ``residual`` around a causal constant-twist reference. Residual
+            mode requires current-state reference tensors from the collator.
+        fd_context_mode (str): none (legacy) or observed, which conditions only
+            FD readouts on availability-masked current environment observations.
+        fd_angular_calibration (bool): Enable identity-initialized angular gain
+            and offset correction from causal action-mixed features.
+        fd_calibration_hidden_size (int): Positive calibration MLP width.
+        fd_base_loss (str): mse (legacy) or paired angular anchor/change training.
+        fd_statistics (dict): Training-only source statistics. Each source maps
+            to positive anchor_scale, probe_scale and source_weight floats.
         use_contact_head (bool): Contact-probability head (C2).
         use_centroidal_head (bool): Centroidal head on the pooled embedding (C3).
         use_sysid_head (bool): Spec-deviation head (E1), trained by spec noise.
@@ -187,13 +206,66 @@ class DaGetPhysicsPretrainingConfig(PretrainedConfig):
         interface_rank: int = 64,
         acceleration_metric: str = "euclidean",
         effect_mode: str = "head",
+        effect_prediction_mode: str = "absolute",
+        fd_context_mode: str = "none",
+        fd_angular_calibration: bool = False,
+        fd_calibration_hidden_size: int = 256,
+        fd_base_loss: str = "mse",
+        fd_statistics: dict | None = None,
         use_contact_head: bool = False,
         use_centroidal_head: bool = False,
         use_sysid_head: bool = False,
         physics_mask_ratio: float = 0.0,
         **kwargs: Any,
     ) -> None:
-        """Store settings; see the class attributes."""
+        """Validate and store encoder, physics-task, and effect prediction settings.
+
+        Args:
+            encoder (dict | None): Encoder fields; defaults to input_size=1.
+            head_hidden_size (int | None): Optional positive head width.
+            mixing_layers (int): Graph-mixing depth, zero or greater.
+            fk_orientation (bool): Include FK orientation supervision.
+            loss_weights (dict[str, float] | None): Optional task-weight overrides.
+            lambda_position (float): FK position squared-error coefficient.
+            lambda_rotation (float): FK rotation squared-error coefficient.
+            lambda_feasibility (float): Motor feasibility coefficient.
+            lambda_margin (float): Motor margin coefficient.
+            lambda_effect_position (float): Effect displacement coefficient.
+            lambda_effect_rotation (float): Effect rotation coefficient.
+            lambda_effect_velocity (float): Effect linear-velocity coefficient.
+            lambda_effect_angular_velocity (float): Effect angular-velocity coefficient.
+            huber_delta (float): Positive motor-margin Huber transition.
+            epsilon (float): Positive normalization stabilizer.
+            lambda_base_acceleration (float): Floating-base acceleration coefficient.
+            token_layout (dict | None): Optional observation-layout metadata.
+            head_type (str): mixer, linear, or linear_residual dynamics heads.
+            interface_rank (int): Positive physics-interface factor rank.
+            acceleration_metric (str): euclidean or mass error metric.
+            effect_mode (str): head or rollout effect objective.
+            effect_prediction_mode (str): absolute for legacy outputs, or residual
+                around causal collator references. Saved with the checkpoint.
+            fd_context_mode (str): none or observed; observed requires fd_context
+                [B, J, 24] from the collator and enables split FD diagnostics.
+            fd_angular_calibration (bool): Optional causal angular correction;
+                defaults to False and requires a mixer or linear_residual head.
+            fd_calibration_hidden_size (int): Positive calibration width; 256 by default.
+            fd_base_loss (str): mse by default, or paired for robust angular
+                anchor/change training with an uncalibrated-probe error guard.
+            fd_statistics (dict | None): Optional source-to-statistics mapping;
+                paired requires positive finite anchor_scale, probe_scale, and
+                source_weight values computed from training data only.
+            use_contact_head (bool): Enable contact classification.
+            use_centroidal_head (bool): Enable centroidal prediction.
+            use_sysid_head (bool): Enable physical-specification prediction.
+            physics_mask_ratio (float): Physics-token masking probability in [0, 1].
+            **kwargs (Any): Additional Hugging Face configuration metadata.
+
+        Returns:
+            None: Copies configuration fields and fills unspecified task weights.
+
+        Raises:
+            ValueError: A task name or configured mode is unknown or incompatible.
+        """
         encoder = dict(encoder or {"input_size": 1})
         for key in ("cross_attention_layers", "physics_cross_attention_layers"):
             if isinstance(encoder.get(key), list):
@@ -237,6 +309,46 @@ class DaGetPhysicsPretrainingConfig(PretrainedConfig):
         self.interface_rank = interface_rank
         self.acceleration_metric = acceleration_metric
         self.effect_mode = effect_mode
+        if effect_prediction_mode not in ("absolute", "residual"):
+            raise ValueError("effect_prediction_mode must be absolute or residual")
+        self.effect_prediction_mode = effect_prediction_mode
+        if fd_context_mode not in ("none", "observed"):
+            raise ValueError("fd_context_mode must be none or observed")
+        self.fd_context_mode = fd_context_mode
+        if fd_base_loss not in ("mse", "paired"):
+            raise ValueError("fd_base_loss must be mse or paired")
+        if fd_calibration_hidden_size < 1 or (
+            fd_angular_calibration and head_type == "linear"
+        ):
+            raise ValueError(
+                "FD calibration needs positive width and a graph mixer"
+            )
+        statistics = {
+            name: dict(values) for name, values in (fd_statistics or {}).items()
+        }
+        for values in statistics.values():
+            for key in ("anchor_scale", "probe_scale", "source_weight"):
+                if (
+                    key not in values
+                    or not math.isfinite(values[key])
+                    or values[key] <= 0
+                ):
+                    raise ValueError(
+                        f"FD training statistics need positive finite {key}"
+                    )
+        if fd_base_loss == "paired" and (
+            not fd_angular_calibration
+            or fd_context_mode != "observed"
+            or not statistics
+        ):
+            raise ValueError(
+                "Paired FD needs angular calibration, observed context, "
+                "and training statistics"
+            )
+        self.fd_angular_calibration = fd_angular_calibration
+        self.fd_calibration_hidden_size = fd_calibration_hidden_size
+        self.fd_base_loss = fd_base_loss
+        self.fd_statistics = statistics
         self.use_contact_head = use_contact_head
         self.use_centroidal_head = use_centroidal_head
         self.use_sysid_head = use_sysid_head
@@ -281,7 +393,9 @@ class DaGetPhysicsPretrainingOutput(ModelOutput):
         loss (torch.Tensor | None): Weighted total loss.
         joint_embeddings (torch.Tensor | None): ``[B, J, hidden]`` encoder output.
         pooled_embedding (torch.Tensor | None): ``[B, hidden]`` masked mean.
-        loss_components (dict | None): Unweighted loss per task (detached).
+        loss_components (dict | None): Detached losses before task weights.
+            Residual effect mode also includes its four internally lambda-weighted
+            subcomponents for logging; these are not counted again in total loss.
         predictions (dict | None): Raw head outputs.
     """
 
@@ -564,6 +678,16 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
     ``model.training.PhysicsDataCollator`` and returns the weighted loss, the
     per-task losses, and the joint embeddings. ``encode`` returns embeddings
     only, for downstream use.
+
+    Attributes:
+        fd_context_embedding (nn.Module | None): Observed FD context [B, J, 24]
+            to a task-only hidden correction; None for legacy checkpoints.
+        fd_context_norm (nn.LayerNorm | None): Normalizes FD-conditioned states;
+            shared encoder outputs and other auxiliary heads remain unconditioned.
+        fd_angular_calibrator (FdAngularCalibration | None): Optional angular-only
+            correction; None preserves legacy predictions and parameters.
+        fd_reference_index (int | None): Previous requested-effort column in the
+            causal observation token, or None when calibration is disabled.
     """
 
     config_class = DaGetPhysicsPretrainingConfig
@@ -571,10 +695,17 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
     main_input_name = "input_values"
 
     def __init__(self, config: DaGetPhysicsPretrainingConfig) -> None:
-        """Build the encoder and heads.
+        """Build the encoder and heads, initializing residual effect as its baseline.
 
         Args:
             config (DaGetPhysicsPretrainingConfig): Configuration.
+
+        Returns:
+            None: Allocates model parameters; residual effect output starts with
+            zero vector corrections and identity rotation corrections.
+
+        Raises:
+            ValueError: Encoder or physics masking settings are incompatible.
         """
         super().__init__(config)
         encoder_config = config.encoder_config
@@ -583,6 +714,16 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
         self.encoder = DaGetEncoder(encoder_config)
         self.fk_head = _mlp(hidden, head, 9)
         self.interface = None
+        self.fd_context_embedding = None
+        self.fd_context_norm = None
+        self.fd_angular_calibrator = None
+        self.fd_reference_index = None
+        if config.fd_angular_calibration:
+            self.fd_reference_index = command_reference_index(config.token_layout)
+            self.fd_angular_calibrator = FdAngularCalibration(hidden, config.fd_calibration_hidden_size)
+        if config.fd_context_mode == "observed":
+            self.fd_context_embedding = _mlp(FD_CONTEXT_SIZE, hidden, hidden)
+            self.fd_context_norm = nn.LayerNorm(hidden)
         if config.head_type != "mixer":
             self.interface = DaGetPhysicsInterface(hidden, config.interface_rank)
         if config.head_type != "linear":
@@ -610,6 +751,13 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             sizes = {"rigid_body": encoder_config.rigid_body_feature_size, "actuator": encoder_config.actuator_feature_size}
             self.mask_heads = nn.ModuleDict({group: nn.Linear(hidden, sizes[group]) for group in MASKABLE_GROUPS})
         self.post_init()
+        if config.effect_prediction_mode == "residual":
+            # Identity rotation and zero vector residuals reproduce the causal
+            # baseline at initialization, without learning FK from scratch.
+            nn.init.zeros_(self.effect_head[-1].weight)
+            nn.init.zeros_(self.effect_head[-1].bias)
+            with torch.no_grad():
+                self.effect_head[-1].bias[3:9].copy_(torch.tensor([1., 0., 0., 0., 1., 0.]))
         if config.head_type == "linear_residual":
             # Residual heads start at zero, so the model starts as the linear interface.
             for module in (self.fd_head, self.fd_base_head, self.id_head, self.response_head,
@@ -765,6 +913,17 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
                 (True by default). Encoder inputs are required; each task's
                 loss is computed only if its labels are present. Only a caller
                 that validated CPU values may disable device value checks.
+                Residual effect mode also requires effect_reference_delta_position,
+                effect_reference_linear_velocity, and effect_reference_angular_velocity
+                of shape [variants, joints, 3], plus effect_reference_rotation of
+                shape [variants, joints, 3, 3], all in the target normalization.
+                Observed FD additionally requires fd_context [B, J, 24]:
+                normalized current wrench, contact geometry, and availability
+                flags. It is consumed only by the FD readouts, not the encoder.
+                Paired angular training also requires the pairing/source tensors
+                emitted by a collator configured with config.fd_statistics.
+                Optional return_fd_features (bool, default False) exposes the
+                [V, hidden] FD mixer pool for offline frozen-readout fitting.
 
         Returns:
             DaGetPhysicsPretrainingOutput: Loss, components, embeddings, predictions.
@@ -787,6 +946,8 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
         mask_float = joint_mask.to(embeddings.dtype)
         pooled = (embeddings * mask_float[..., None]).sum(1) / mask_float.sum(1, keepdim=True)
         losses: dict[str, torch.Tensor] = {}
+        effect_components: dict[str, torch.Tensor] = {}
+        fd_components: dict[str, torch.Tensor] = {}
         predictions: dict[str, torch.Tensor] = {}
         # Per-variant tasks read the state embedding of their row.
         rows = batch.get("variant_rows")
@@ -816,22 +977,46 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
 
         normalized_acceleration = None
         if "fd_torque" in batch:
+            fd_embeddings, fd_pooled, fd_interface = embeddings, pooled, interface
+            if config.fd_context_mode == "observed":
+                if "fd_context" not in batch or batch["fd_context"].shape != (*joint_mask.shape, FD_CONTEXT_SIZE):
+                    raise ValueError("observed FD requires current fd_context [B, J, 24] and availability masks")
+                fd_embeddings = self.fd_context_norm(embeddings + self.fd_context_embedding(batch["fd_context"]))
+                fd_embeddings = fd_embeddings.masked_fill(~joint_mask[..., None], 0)
+                fd_pooled = (fd_embeddings * mask_float[..., None]).sum(1) / mask_float.sum(1, keepdim=True)
+                if self.interface is not None:
+                    fd_interface = self.interface(fd_embeddings, fd_pooled, joint_mask)
             joint_prediction = base_prediction = None
-            if interface is not None:
-                joint_prediction, base_prediction = self._interface_forward_dynamics(batch, interface, units, rows)
+            if fd_interface is not None:
+                joint_prediction, base_prediction = self._interface_forward_dynamics(batch, fd_interface, units, rows)
             if config.head_type != "linear":
-                mixed = self.fd_mixer(row_embeddings, batch["fd_torque"][..., None], row_distances, row_mask)
+                mixed = self.fd_mixer(fd_embeddings[rows], batch["fd_torque"][..., None], row_distances, row_mask)
                 residual = self.fd_head(mixed).squeeze(-1)
                 pooled_mixed = (mixed * row_mask_float[..., None]).sum(1) / row_mask_float.sum(1, keepdim=True)
                 base_residual = self.fd_base_head(pooled_mixed)
                 joint_prediction = residual if joint_prediction is None else joint_prediction + residual
                 base_prediction = base_residual if base_prediction is None else base_prediction + base_residual
             normalized_acceleration = joint_prediction
+            if batch.get("return_fd_features", False):
+                if config.head_type == "linear":
+                    raise ValueError("FD mixer features require a graph mixer head")
+                predictions["fd_pooled_features"] = pooled_mixed
+            uncalibrated_base = base_prediction
+            if self.fd_angular_calibrator is not None:
+                reference = batch["input_values"][:, :, self.fd_reference_index][rows]
+                active = row_mask & (batch["actuator_features"][rows, :, 0] > 0)
+                base_prediction = self.fd_angular_calibrator(
+                    pooled_mixed, base_prediction, batch["fd_torque"], reference, active
+                )
+                predictions["fd_uncalibrated_base_acceleration"] = uncalibrated_base
             predictions["fd_acceleration"] = normalized_acceleration
             row_mass = None if mass_matrix is None else mass_matrix[rows]
             losses["fd"] = self._acceleration_loss(
                 normalized_acceleration - batch["fd_target"], batch["fd_mask"], row_mass, batch.get("torque_label_weight")
             )
+            fd_joint_loss = losses["fd"]
+            base_linear_loss = base_angular_loss = embeddings.new_zeros(())
+            base_valid = torch.zeros_like(batch["fd_mask"].any(-1))
             if "fd_base_target" in batch:
                 # Floating base: the generalized acceleration also has the base
                 # linear and angular acceleration (normalized per robot).
@@ -840,6 +1025,46 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
                 base_mask = batch["fd_base_mask"].to(base_error.dtype)
                 base_loss = (base_error * base_mask).sum() / base_mask.sum().clamp_min(1)
                 losses["fd"] = losses["fd"] + config.lambda_base_acceleration * base_loss
+                base_valid = batch["fd_base_mask"].bool()
+                base_parts = (base_prediction - batch["fd_base_target"]).square()
+                base_linear_loss = config.lambda_base_acceleration * (base_parts[..., :3].sum(-1) * base_mask).sum() / (6 * base_mask.sum().clamp_min(1))
+                base_angular_loss = config.lambda_base_acceleration * (base_parts[..., 3:].sum(-1) * base_mask).sum() / (6 * base_mask.sum().clamp_min(1))
+            angular_parts = {}
+            if config.fd_base_loss == "paired" and "fd_base_target" in batch:
+                objective, angular_parts = paired_angular_objective(
+                    base_prediction, uncalibrated_base, batch, len(config.fd_statistics)
+                )
+                losses["fd"] = fd_joint_loss + base_linear_loss + config.lambda_base_acceleration * objective
+            if config.fd_context_mode == "observed":
+                valid_joint = batch["fd_mask"].any(-1)
+                joint_weights = batch.get("torque_label_weight", torch.ones_like(valid_joint, dtype=embeddings.dtype)) * valid_joint
+                joint_count, base_count = joint_weights.float().sum(), base_valid.sum(dtype=torch.float32)
+                eligible = valid_joint | base_valid
+                context = batch["fd_context"][rows]
+                fd_components = {
+                    "fd_joint": fd_joint_loss.detach(),
+                    "fd_base_linear": base_linear_loss.detach(),
+                    "fd_base_angular": base_angular_loss.detach(),
+                    "fd_stat_joint_error": fd_joint_loss.detach() * joint_count,
+                    "fd_stat_joint_weight": joint_count,
+                    "fd_stat_joint_rows": valid_joint.sum(dtype=torch.float32),
+                    "fd_stat_base_linear_error": base_linear_loss.detach() * base_count,
+                    "fd_stat_base_angular_error": base_angular_loss.detach() * base_count,
+                    "fd_stat_base_rows": base_count,
+                    "fd_stat_rows": torch.ones_like(valid_joint, dtype=torch.float32).sum(),
+                    "fd_stat_eligible_rows": eligible.sum(dtype=torch.float32),
+                    "fd_stat_wrench_known_rows": ((context[:, 0, 6] > 0) & eligible).sum(dtype=torch.float32),
+                    "fd_stat_geometry_known_rows": ((context[..., 23] > 0).any(-1) & eligible).sum(dtype=torch.float32),
+                    "fd_stat_contact_known_rows": ((context[..., 10] > 0).any(-1) & eligible).sum(dtype=torch.float32),
+                }
+                if config.fd_base_loss == "paired":
+                    fd_components.update(grouped_angular_statistics(
+                        base_prediction, batch, sorted(config.fd_statistics),
+                        config.lambda_base_acceleration,
+                    ))
+                    fd_components["fd_raw"] = (fd_joint_loss + base_linear_loss + base_angular_loss).detach()
+                    fd_components.update({f"fd_angular_{name}": config.lambda_base_acceleration * value.detach()
+                                          for name, value in angular_parts.items()})
 
         if "id_acceleration" in batch:
             base_acceleration = batch.get("id_base_acceleration")
@@ -931,22 +1156,32 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             output = self.effect_head(mixed)
             delta, rotation = output[..., :3], rotation_from_6d(output[..., 3:9])
             linear, angular = output[..., 9:12], output[..., 12:15]
+            if config.effect_prediction_mode == "residual":
+                keys = ("effect_reference_delta_position", "effect_reference_rotation",
+                        "effect_reference_linear_velocity", "effect_reference_angular_velocity")
+                if not all(key in batch for key in keys):
+                    raise ValueError("residual effect prediction requires a rebuilt cache with current-state references")
+                delta = delta + batch[keys[0]]
+                rotation = rotation @ batch[keys[1]]
+                linear = linear + batch[keys[2]]
+                angular = angular + batch[keys[3]]
             predictions.update(
                 effect_delta_position=delta,
                 effect_rotation=rotation,
                 effect_linear_velocity=linear,
                 effect_angular_velocity=angular,
             )
-            per_joint = (
-                config.lambda_effect_position * (delta - batch["effect_delta_position"]).pow(2).sum(-1)
-                + config.lambda_effect_rotation
-                * geodesic_distance(rotation, batch["effect_rotation"]).pow(2)
-                + config.lambda_effect_velocity
-                * (linear - batch["effect_linear_velocity"]).pow(2).sum(-1)
-                + config.lambda_effect_angular_velocity
-                * (angular - batch["effect_angular_velocity"]).pow(2).sum(-1)
-            )
+            terms = {
+                "effect_position": config.lambda_effect_position * (delta - batch["effect_delta_position"]).pow(2).sum(-1),
+                "effect_rotation": config.lambda_effect_rotation * geodesic_distance(rotation, batch["effect_rotation"]).pow(2),
+                "effect_linear_velocity": config.lambda_effect_velocity * (linear - batch["effect_linear_velocity"]).pow(2).sum(-1),
+                "effect_angular_velocity": config.lambda_effect_angular_velocity * (angular - batch["effect_angular_velocity"]).pow(2).sum(-1),
+            }
+            per_joint = sum(terms.values())
             losses["effect"] = masked_joint_mean(per_joint, batch["effect_mask"])
+            if config.effect_prediction_mode == "residual":
+                effect_components = {name: masked_joint_mean(value, batch["effect_mask"]).detach()
+                                     for name, value in terms.items()}
             if config.effect_mode == "rollout" and interface is not None and "structure" in batch:
                 rollout = self._effect_rollout(batch, interface, units, rows)
                 if rollout is not None:
@@ -991,7 +1226,7 @@ class DaGetForPhysicsPretraining(PreTrainedModel):
             loss=loss,
             joint_embeddings=embeddings,
             pooled_embedding=pooled,
-            loss_components={name: value.detach() for name, value in losses.items()},
+            loss_components={**{name: value.detach() for name, value in losses.items()}, **effect_components, **fd_components},
             predictions=predictions,
         )
 

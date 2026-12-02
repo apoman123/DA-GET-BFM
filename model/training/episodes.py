@@ -274,6 +274,25 @@ class Trajectory:
             accelerations of the probes from the simulator.
         probe_base_accelerations (torch.Tensor | None): ``[T, K, 6]`` base
             linear and angular accelerations of the probes (base frame).
+        probe_next_positions (torch.Tensor | None): ``[T, K, J]`` joint
+            positions after a complete probe control period; None if unavailable.
+        probe_next_velocities (torch.Tensor | None): ``[T, K, J]`` joint
+            velocities after that rollout, in rad/s or m/s.
+        probe_next_base_orientation (torch.Tensor | None): ``[T, K, 3, 3]``
+            world-from-base rotation after a floating-base probe rollout.
+        probe_next_base_position (torch.Tensor | None): ``[T, K, 3]`` world
+            base position in meters after a floating-base probe rollout.
+        probe_next_base_linear_velocity (torch.Tensor | None): ``[T, K, 3]``
+            next base-frame linear velocity in m/s.
+        probe_next_base_angular_velocity (torch.Tensor | None): ``[T, K, 3]``
+            next base-frame angular velocity in rad/s.
+        probe_next_valid (torch.Tensor | None): Bool ``[T, K]`` indicating a
+            finite completed rollout; absent rollouts never supervise effect.
+        fd_ground_geometry (dict | None): Optional observed ground description:
+            radius (m), sole_offset [3] (m), foot_size [2] (m), normal_world [3]
+            (unitless), and plane_offset (m). None means unknown terrain.
+        fd_ground_friction (float | None): Optional observed nonnegative ground
+            friction coefficient. None is unknown, not a zero-friction surface.
     """
 
     embodiment: int
@@ -301,6 +320,15 @@ class Trajectory:
     probe_executed: torch.Tensor | None = None
     probe_accelerations: torch.Tensor | None = None
     probe_base_accelerations: torch.Tensor | None = None
+    probe_next_positions: torch.Tensor | None = None
+    probe_next_velocities: torch.Tensor | None = None
+    probe_next_base_orientation: torch.Tensor | None = None
+    probe_next_base_position: torch.Tensor | None = None
+    probe_next_base_linear_velocity: torch.Tensor | None = None
+    probe_next_base_angular_velocity: torch.Tensor | None = None
+    probe_next_valid: torch.Tensor | None = None
+    fd_ground_geometry: dict | None = None
+    fd_ground_friction: float | None = None
 
 
 def _difference(values: torch.Tensor, dt: float, wrap: torch.Tensor | None = None) -> torch.Tensor:
@@ -770,6 +798,7 @@ def process_episode(
     detected_contact_response: bool = True,
     min_contact_confidence: float = 3.0,
     proposal_torques: torch.Tensor | None = None,
+    include_fd_context: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Compute features and labels for every frame and action variant, without torque estimates.
 
@@ -792,6 +821,8 @@ def process_episode(
     Args:
         record (EmbodimentRecord): Embodiment of the trajectory.
         trajectory (Trajectory): Raw data.
+        include_fd_context (bool): Store causal external-wrench/contact inputs
+            and availability masks for the FD-only conditioning branch.
         feature_dtype (torch.dtype): Storage dtype.
         contact_height_tolerance (float): See ``detect_contacts``.
         contact_speed_tolerance (float): See ``detect_contacts``.
@@ -973,40 +1004,45 @@ def process_episode(
                     if trajectory.probe_base_accelerations is not None
                     else torch.zeros_like(base_acceleration0)
                 )
-                linear_acc, angular_acc = base_acc[:, :3], base_acc[:, 3:]
-                if floating:
-                    omega_next = base.angular_velocity + dt * angular_acc
-                    velocity_next_base = base.linear_velocity + dt * (
-                        linear_acc - torch.linalg.cross(base.angular_velocity, base.linear_velocity, dim=-1)
-                    )
-                    base_next = (exp_rotation(omega_next * dt)[:-1], (velocity_next_base * dt)[:-1],
-                                 velocity_next_base[:-1], omega_next[:-1])
-                else:
-                    base_next = None
             elif floating:
                 linear_acc, angular_acc, acceleration = floating_forward_dynamics(
                     graph, q, qd, executed, gravity, base.linear_velocity, base.angular_velocity,
                     wrenches, trajectory.base_external_wrench,
                 )
-                omega_next = base.angular_velocity + dt * angular_acc
-                velocity_next_base = base.linear_velocity + dt * (
-                    linear_acc - torch.linalg.cross(base.angular_velocity, base.linear_velocity, dim=-1)
-                )
-                relative = exp_rotation(omega_next * dt)
-                shift = velocity_next_base * dt
-                base_next = (relative[:-1], shift[:-1], velocity_next_base[:-1], omega_next[:-1])
                 base_acc = torch.cat((linear_acc, angular_acc), dim=-1)
             else:
                 acceleration = forward_dynamics(graph, q, qd, executed, gravity, body_wrenches=wrenches)
-                base_next, base_acc = None, torch.zeros_like(base_acceleration0)
-            velocity_next = qd + dt * acceleration
+                base_acc = torch.zeros_like(base_acceleration0)
             variant_torque.append(executed)
             variant_acceleration.append(acceleration)
             variant_base_acceleration.append(base_acc)
             variant_requested.append(probe)
             variant_features.append(action_features(record, probe, "torque", probe))
-            next_states.append(((q + dt * velocity_next)[:-1], velocity_next[:-1], base_next))
-            variant_valid.append(torch.ones(steps, dtype=torch.bool))
+            # Instantaneous acceleration remains an FD/ID label, not a next
+            # state: contact/limit impulses cannot be integrated over dt once.
+            if (trajectory.probe_next_positions is not None
+                    and trajectory.probe_next_velocities is not None):
+                rollout_base = None
+                if floating:
+                    fields = (trajectory.probe_next_base_orientation,
+                              trajectory.probe_next_base_position,
+                              trajectory.probe_next_base_linear_velocity,
+                              trajectory.probe_next_base_angular_velocity)
+                    if not base.pose_known or any(value is None for value in fields):
+                        raise ValueError("floating probe rollouts require current/next base pose and twist")
+                    relative = base.orientation.transpose(-1, -2) @ fields[0][:, probe_index]
+                    shift = (base.orientation.transpose(-1, -2)
+                             @ (fields[1][:, probe_index] - base.position)[..., None]).squeeze(-1)
+                    rollout_base = (relative, shift, fields[2][:, probe_index], fields[3][:, probe_index])
+                next_states.append((trajectory.probe_next_positions[:, probe_index].double(),
+                                    trajectory.probe_next_velocities[:, probe_index].double(), rollout_base))
+                rollout_valid = (trajectory.probe_next_valid[:, probe_index].bool()
+                                 if trajectory.probe_next_valid is not None
+                                 else torch.ones(steps, dtype=torch.bool))
+                variant_valid.append(rollout_valid)
+            else:
+                next_states.append(None)
+                variant_valid.append(torch.zeros(steps, dtype=torch.bool))
             variant_source.append(torch.full((steps,), TORQUE_SOURCES.index("exact"), dtype=torch.int8))
             variant_motor.append(torch.ones(steps, dtype=torch.bool))
             variant_base_known.append(torch.full((steps,), bool(floating)))
@@ -1052,13 +1088,14 @@ def process_episode(
         if entry is None or entry[0].shape[0] == 0:
             continue
         positions_next, velocities_next, base_next = entry
+        count = positions_next.shape[0]
         delta, rotation_next, linear_next, angular_next = _effect_targets(
-            graph, poses[:-1], positions_next, velocities_next, base_next
+            graph, poses[:count], positions_next, velocities_next, base_next
         )
-        effect_delta[:-1, index] = delta / length
-        effect_rotation[:-1, index] = rotation_next
-        effect_linear[:-1, index] = linear_next / length
-        effect_angular[:-1, index] = angular_next
+        effect_delta[:count, index] = delta / length
+        effect_rotation[:count, index] = rotation_next
+        effect_linear[:count, index] = linear_next / length
+        effect_angular[:count, index] = angular_next
     effect_valid = torch.stack(variant_valid, dim=1)[..., None] & record.effect_mask
     effect_squares = torch.stack(
         [
@@ -1077,6 +1114,9 @@ def process_episode(
     gravity_direction = gravity / gravity.norm(dim=-1, keepdim=True).clamp_min(EPSILON)
     speed_scale = torch.where(
         actuator["max_velocity"] > 0, actuator["max_velocity"], torch.full((joints,), 10.0, dtype=torch.float64)
+    )
+    current_linear, current_angular = frame_velocities(
+        graph, q, qd, base.linear_velocity, base.angular_velocity
     )
     base_features = torch.cat(
         (
@@ -1113,7 +1153,7 @@ def process_episode(
         base.angular_velocity if floating else None,
         relative_rotation, momentum_known, valid,
     )
-    return {
+    result = {
         # Per frame [T, ...]
         "positions_normalized": store(graph.normalize_joint_positions(q)),
         "velocities_normalized": store(qd / speed_scale),
@@ -1134,6 +1174,8 @@ def process_episode(
         "centroidal_valid": centroidal_valid,
         "positions": store(q),
         "velocities": store(qd),
+        "effect_current_linear_velocity": store(current_linear / length),
+        "effect_current_angular_velocity": store(current_angular),
         "dt": torch.tensor(float(dt)),
         "floating_base": torch.full((steps,), floating),
         # Per variant [T, V, ...]
@@ -1163,6 +1205,11 @@ def process_episode(
         "_response_squares": (response_gain * response_valid[:, None]).sum(0),
         "_response_count": response_valid.sum(),
     }
+    if include_fd_context:
+        from model.fd_context import observed_fd_context
+
+        result.update(observed_fd_context(record, trajectory))
+    return result
 
 
 def finalize_acceleration_scales(

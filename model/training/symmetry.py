@@ -299,6 +299,11 @@ def mirror_trajectory(record: EmbodimentRecord, trajectory: Trajectory, mirror: 
     contacts = trajectory.contacts
     if contacts is not None:
         contacts = contacts[..., mirror.contact_permutation(record.contact_links).to(contacts.device)]
+    ground = getattr(trajectory, "fd_ground_geometry", None)
+    if ground is not None:
+        ground = dict(ground)
+        ground["sole_offset"] = linear(torch.tensor(ground["sole_offset"])).tolist()
+        ground["normal_world"] = linear(torch.tensor(ground.get("normal_world", [0., 0., 1.]))).tolist()
     return replace(
         trajectory,
         positions=joints(trajectory.positions),
@@ -316,9 +321,17 @@ def mirror_trajectory(record: EmbodimentRecord, trajectory: Trajectory, mirror: 
         projected_gravity=linear(trajectory.projected_gravity),
         imu_specific_force=linear(trajectory.imu_specific_force),
         contacts=contacts,
+        fd_ground_geometry=ground,
         probe_torques=joints(trajectory.probe_torques),
         base_external_wrench=wrench(trajectory.base_external_wrench),
         probe_executed=joints(trajectory.probe_executed),
         probe_accelerations=joints(trajectory.probe_accelerations),
         probe_base_accelerations=wrench(trajectory.probe_base_accelerations),
+        probe_next_positions=joints(trajectory.probe_next_positions),
+        probe_next_velocities=joints(trajectory.probe_next_velocities),
+        probe_next_base_orientation=(None if trajectory.probe_next_base_orientation is None
+                                     else mirror_rotation(trajectory.probe_next_base_orientation)),
+        probe_next_base_position=linear(trajectory.probe_next_base_position),
+        probe_next_base_linear_velocity=linear(trajectory.probe_next_base_linear_velocity),
+        probe_next_base_angular_velocity=angular(trajectory.probe_next_base_angular_velocity),
     )

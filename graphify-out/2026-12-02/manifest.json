@@ -1,0 +1,1100 @@
+{
+  "model/transformer.py": {
+    "mtime": 1795441726.100627,
+    "seen": 1796193177.8625014,
+    "ast_hash": "4b59377e9f66f6a8f851fd200ea0b002",
+    "semantic_hash": ""
+  },
+  "tests/test_transformer.py": {
+    "mtime": 1793087748.1276863,
+    "seen": 1794905496.0521955,
+    "ast_hash": "8000f892c7b2775ffe1b0f37623a94e9",
+    "semantic_hash": "8000f892c7b2775ffe1b0f37623a94e9"
+  },
+  "model/__init__.py": {
+    "mtime": 1795441726.0780685,
+    "seen": 1796193177.8624625,
+    "ast_hash": "2b621b2694672b378fea77b26ff57fd8",
+    "semantic_hash": ""
+  },
+  "model/embodiment.py": {
+    "mtime": 1795441726.0836637,
+    "seen": 1796193177.8624728,
+    "ast_hash": "ae10b5b82dea2e803e74ba4cd1aecce1",
+    "semantic_hash": ""
+  },
+  "model/urdf.py": {
+    "mtime": 1795441726.1010227,
+    "seen": 1796193177.862502,
+    "ast_hash": "0a9d056cafa574ef6c4fb533a93ced80",
+    "semantic_hash": ""
+  },
+  "pyproject.toml": {
+    "mtime": 1795852470.454793,
+    "seen": 1796193177.8625028,
+    "ast_hash": "db20a4473b22940e67fb4faaea44b733",
+    "semantic_hash": ""
+  },
+  "tests/test_embodiment.py": {
+    "mtime": 1794560710.9635532,
+    "seen": 1794905496.0521927,
+    "ast_hash": "d510d724ffe8d89876238fd5fe93bdf2",
+    "semantic_hash": "d510d724ffe8d89876238fd5fe93bdf2"
+  },
+  "model/README.md": {
+    "mtime": 1795441726.076895,
+    "seen": 1796193177.8625436,
+    "ast_hash": "5cf5481b23e449383baccd6dc0d9a05a",
+    "semantic_hash": ""
+  },
+  "raw/get-zero-paper_github_io.md": {
+    "mtime": 1795441726.1019292,
+    "seen": 1796193177.8625443,
+    "ast_hash": "362ef6ce2314a73b8b0d841c4ce67cda",
+    "semantic_hash": ""
+  },
+  "configs/data/g1_hub_plus_synthetic.json": {
+    "mtime": 1795441726.0605683,
+    "seen": 1796193177.8624384,
+    "ast_hash": "9522af3ecc7fe390533bceb1b6d7fc1c",
+    "semantic_hash": ""
+  },
+  "configs/data/g1_wbt_floating.json": {
+    "mtime": 1795441726.0612068,
+    "seen": 1796193177.8624403,
+    "ast_hash": "55effa725d8492dc25efc600a57c4a43",
+    "semantic_hash": ""
+  },
+  "configs/data/ground_contact.json": {
+    "mtime": 1795441726.062177,
+    "seen": 1796193177.862442,
+    "ast_hash": "31650975f43b0c9d77bb50413d2f4af9",
+    "semantic_hash": ""
+  },
+  "configs/data/quadrotor_flight.json": {
+    "mtime": 1794560710.9538016,
+    "seen": 1794905496.0521648,
+    "ast_hash": "b050f970afd47b9c970ae5c3f41a62fd",
+    "semantic_hash": "b050f970afd47b9c970ae5c3f41a62fd"
+  },
+  "configs/data/synthetic_unitree.json": {
+    "mtime": 1795441726.062503,
+    "seen": 1796193177.8624504,
+    "ast_hash": "fbce8580cf6e57c5d50b2b349942de83",
+    "semantic_hash": ""
+  },
+  "configs/rl/g1_go1_real_and_synthetic.json": {
+    "mtime": 1795441726.0644648,
+    "seen": 1796193177.8624578,
+    "ast_hash": "1ed5a2620f3033e1ee414350c084c7bd",
+    "semantic_hash": ""
+  },
+  "configs/rl/go1_h1_ground.json": {
+    "mtime": 1794560710.9547346,
+    "seen": 1794905496.0521665,
+    "ast_hash": "26259e73b6fbb7f36c16f5e8be58ddf5",
+    "semantic_hash": "26259e73b6fbb7f36c16f5e8be58ddf5"
+  },
+  "model/configuration_bfm.py": {
+    "mtime": 1795441726.0796573,
+    "seen": 1796193177.8624642,
+    "ast_hash": "fd1116545693c63c79fdf6fab53d17f8",
+    "semantic_hash": ""
+  },
+  "model/configuration_da_get.py": {
+    "mtime": 1795528741.2682943,
+    "seen": 1796193177.8624651,
+    "ast_hash": "11887762930de9d7207fc70935434aea",
+    "semantic_hash": ""
+  },
+  "model/conversion/__init__.py": {
+    "mtime": 1794204620.3658552,
+    "seen": 1794905496.0521698,
+    "ast_hash": "651d5b61ddd5369a95fb9c2be49fc2f7",
+    "semantic_hash": "651d5b61ddd5369a95fb9c2be49fc2f7"
+  },
+  "model/conversion/common.py": {
+    "mtime": 1795441726.0809257,
+    "seen": 1796193177.8624675,
+    "ast_hash": "3078ade348fbc5e07cfe67e78c806003",
+    "semantic_hash": ""
+  },
+  "model/conversion/datasets.py": {
+    "mtime": 1795441726.0815349,
+    "seen": 1796193177.8624687,
+    "ast_hash": "53fb2e89ae3f07749e80c3ffbcd46f6c",
+    "semantic_hash": ""
+  },
+  "model/conversion/mapping.py": {
+    "mtime": 1795441726.082139,
+    "seen": 1796193177.86247,
+    "ast_hash": "6ebad1357032c75a650eece87c18346f",
+    "semantic_hash": ""
+  },
+  "model/conversion/zarr_lite.py": {
+    "mtime": 1795441726.0826857,
+    "seen": 1796193177.8624706,
+    "ast_hash": "a25cd4b8807808932d2dc5d389a54de1",
+    "semantic_hash": ""
+  },
+  "model/dynamics.py": {
+    "mtime": 1795441726.0831935,
+    "seen": 1796193177.8624713,
+    "ast_hash": "2a59bc62cc16feee21bef131c2f2da63",
+    "semantic_hash": ""
+  },
+  "model/modeling_bfm.py": {
+    "mtime": 1795441726.0862637,
+    "seen": 1796193177.862476,
+    "ast_hash": "a895b7ae7a74f629fba96a7791128448",
+    "semantic_hash": ""
+  },
+  "model/modeling_da_get.py": {
+    "mtime": 1796059438.3422449,
+    "seen": 1796193177.8624768,
+    "ast_hash": "58485f47138089c1116cc7ede54f3c63",
+    "semantic_hash": ""
+  },
+  "model/physics.py": {
+    "mtime": 1795441726.0878425,
+    "seen": 1796193177.8624778,
+    "ast_hash": "d0c2732a32508780a31f601a96fcc253",
+    "semantic_hash": ""
+  },
+  "model/physics_schema.py": {
+    "mtime": 1795441726.0881689,
+    "seen": 1796193177.8624783,
+    "ast_hash": "108390753ab8a2cc82e6d5454a1636b2",
+    "semantic_hash": ""
+  },
+  "model/pretraining.py": {
+    "mtime": 1796208759.3170753,
+    "seen": 1796209661.2964716,
+    "ast_hash": "529a3a60aef5c876c226e79c291c4a41",
+    "semantic_hash": ""
+  },
+  "model/rl/__init__.py": {
+    "mtime": 1795441726.089345,
+    "seen": 1796193177.86248,
+    "ast_hash": "29fa3d3663b38fcf6bc38f6dbde3cea4",
+    "semantic_hash": ""
+  },
+  "model/rl/agent.py": {
+    "mtime": 1795523666.5594568,
+    "seen": 1796193177.8624806,
+    "ast_hash": "a2b5eb0e98d0543d9c21dbafd1ea501c",
+    "semantic_hash": ""
+  },
+  "model/rl/buffers.py": {
+    "mtime": 1795441726.090668,
+    "seen": 1796193177.862481,
+    "ast_hash": "3ad26ac4bdf761893ffa44bd2d89a26c",
+    "semantic_hash": ""
+  },
+  "model/rl/configuration_fb_cpr.py": {
+    "mtime": 1795523666.5594568,
+    "seen": 1796193177.8624816,
+    "ast_hash": "e804315cb0c5a13f31f0f72814cfb4ee",
+    "semantic_hash": ""
+  },
+  "model/rl/deployment.py": {
+    "mtime": 1795441726.091593,
+    "seen": 1796193177.8624828,
+    "ast_hash": "e9ba75a6236d97b1cc2512507c6fb69e",
+    "semantic_hash": ""
+  },
+  "model/rl/envs.py": {
+    "mtime": 1795441726.092097,
+    "seen": 1796193177.8624835,
+    "ast_hash": "383c1e699009b1f55c1d997fd4f95886",
+    "semantic_hash": ""
+  },
+  "model/rl/evaluation.py": {
+    "mtime": 1795441726.0925066,
+    "seen": 1796193177.8624842,
+    "ast_hash": "d9e0d108da52e124307693ca1400abee",
+    "semantic_hash": ""
+  },
+  "model/rl/isaac_env.py": {
+    "mtime": 1795441726.0929008,
+    "seen": 1796193177.8624847,
+    "ast_hash": "9b28ffca2f4670ad65209df9355a42c7",
+    "semantic_hash": ""
+  },
+  "model/rl/observation.py": {
+    "mtime": 1795441726.0932436,
+    "seen": 1796193177.8624854,
+    "ast_hash": "99a6a43a3cb9c35a5405969cf0e22dca",
+    "semantic_hash": ""
+  },
+  "model/rl/trainer.py": {
+    "mtime": 1795523666.5594568,
+    "seen": 1796193177.862487,
+    "ast_hash": "680d4ae496ef560a73cafc9314ede9bd",
+    "semantic_hash": ""
+  },
+  "model/robot_analysis.py": {
+    "mtime": 1795441726.0949538,
+    "seen": 1796193177.8624885,
+    "ast_hash": "4e436519d1edd0ccea3cf2ec6a3bdb73",
+    "semantic_hash": ""
+  },
+  "model/tokenization_da_get.py": {
+    "mtime": 1795441726.0953023,
+    "seen": 1796193177.862489,
+    "ast_hash": "4e9473ebce41bb75cd5a7334d207ea61",
+    "semantic_hash": ""
+  },
+  "model/training/__init__.py": {
+    "mtime": 1796022568.3531826,
+    "seen": 1796193177.8624897,
+    "ast_hash": "7b20ad8670fff7bd507503f969c40a28",
+    "semantic_hash": ""
+  },
+  "model/training/dataset.py": {
+    "mtime": 1796208759.3210752,
+    "seen": 1796209661.2964869,
+    "ast_hash": "f7c8b5479c08a16302eebcd3859c6119",
+    "semantic_hash": ""
+  },
+  "model/training/episodes.py": {
+    "mtime": 1796191412.813528,
+    "seen": 1796193177.8624916,
+    "ast_hash": "98c748e8de92b655cf5b4af27914a2c2",
+    "semantic_hash": ""
+  },
+  "model/training/ground_sim.py": {
+    "mtime": 1796191360.973311,
+    "seen": 1796193177.8624945,
+    "ast_hash": "4500021fd6a03f288eb808aee5ff8de5",
+    "semantic_hash": ""
+  },
+  "model/training/sources.py": {
+    "mtime": 1795441726.0995607,
+    "seen": 1796193177.8624973,
+    "ast_hash": "e82838f257cce8130b353b21b1ee4ab5",
+    "semantic_hash": ""
+  },
+  "model/training/trainer.py": {
+    "mtime": 1796192794.755105,
+    "seen": 1796193177.862499,
+    "ast_hash": "30ed93b49218598fcd1d97a0205885a5",
+    "semantic_hash": ""
+  },
+  "scripts/benchmark_inference.py": {
+    "mtime": 1795441726.102663,
+    "seen": 1796193177.8625042,
+    "ast_hash": "4bdc100d6e0e674a7dddec8513d27e6c",
+    "semantic_hash": ""
+  },
+  "scripts/convert_dataset.py": {
+    "mtime": 1795441726.1033132,
+    "seen": 1796193177.8625054,
+    "ast_hash": "af743a9575641a8d4b2eabee7c5900ee",
+    "semantic_hash": ""
+  },
+  "scripts/download_urdfs.py": {
+    "mtime": 1795441726.1045966,
+    "seen": 1796193177.862508,
+    "ast_hash": "c5720df517183101e0843716682a2ebc",
+    "semantic_hash": ""
+  },
+  "scripts/make_data_config.py": {
+    "mtime": 1795441726.1060672,
+    "seen": 1796193177.862511,
+    "ast_hash": "858366747f87d01b63d97976df613489",
+    "semantic_hash": ""
+  },
+  "scripts/train_bfm.py": {
+    "mtime": 1795441726.1066875,
+    "seen": 1796193177.8625143,
+    "ast_hash": "7e32f9ef14607ae0cc9e99b1f80c99f6",
+    "semantic_hash": ""
+  },
+  "scripts/train_physics_da_get.py": {
+    "mtime": 1796208066.7568476,
+    "seen": 1796208702.9919066,
+    "ast_hash": "deb45ea8e4f181c635a6ea0ce2e654cc",
+    "semantic_hash": ""
+  },
+  "scripts/validate_torque_estimation.py": {
+    "mtime": 1795441726.1073077,
+    "seen": 1796193177.8625162,
+    "ast_hash": "95cd2d5bb02d938072da8bb63f617ffb",
+    "semantic_hash": ""
+  },
+  "tests/test_bfm.py": {
+    "mtime": 1795055917.190396,
+    "seen": 1796193177.8625176,
+    "ast_hash": "2463027d15a30b8c8fdb9d4951b205c0",
+    "semantic_hash": ""
+  },
+  "tests/test_conversion.py": {
+    "mtime": 1795441726.1084986,
+    "seen": 1796193177.8625195,
+    "ast_hash": "06c3f738ccb35b649ca8de1c04c76b54",
+    "semantic_hash": ""
+  },
+  "tests/test_da_get_encoder.py": {
+    "mtime": 1794902840.870161,
+    "seen": 1794905496.052192,
+    "ast_hash": "7ab4a8ed770a659e5aaac5e727edd027",
+    "semantic_hash": "7ab4a8ed770a659e5aaac5e727edd027"
+  },
+  "tests/test_deployment.py": {
+    "mtime": 1794904375.1306734,
+    "seen": 1794905496.0521922,
+    "ast_hash": "4628862af7cf28521a4e76bc9155e081",
+    "semantic_hash": "4628862af7cf28521a4e76bc9155e081"
+  },
+  "tests/test_fb_cpr.py": {
+    "mtime": 1795523666.5643961,
+    "seen": 1796193177.862525,
+    "ast_hash": "e2f36bed995e0cf0339459d2d5ca7e11",
+    "semantic_hash": ""
+  },
+  "tests/test_floating.py": {
+    "mtime": 1795055917.190396,
+    "seen": 1796193177.8625264,
+    "ast_hash": "1508a8f0c4d918d7e0dd526e2befeb83",
+    "semantic_hash": ""
+  },
+  "tests/test_ground.py": {
+    "mtime": 1795097098.344054,
+    "seen": 1796193177.862527,
+    "ast_hash": "0b331089e971f723c1eb2933bc40c953",
+    "semantic_hash": ""
+  },
+  "tests/test_isaac_env.py": {
+    "mtime": 1795097098.344555,
+    "seen": 1796193177.8625274,
+    "ast_hash": "2b3c4068bed8a13b945a5ec3ea946319",
+    "semantic_hash": ""
+  },
+  "tests/test_physics.py": {
+    "mtime": 1795528857.4548254,
+    "seen": 1796193177.86253,
+    "ast_hash": "e92307e328ab3f93f264fcebb8ca4038",
+    "semantic_hash": ""
+  },
+  "tests/test_pretraining.py": {
+    "mtime": 1796010098.8889933,
+    "seen": 1796193177.8625305,
+    "ast_hash": "fcf96cc8869ff6af7ea3e3062d14c198",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1795584255.7794147,
+    "seen": 1796193177.862535,
+    "ast_hash": "91c7aa19f9b742c643cf93881624ad9d",
+    "semantic_hash": ""
+  },
+  "THIRD_PARTY_NOTICES.md": {
+    "mtime": 1795441726.0573218,
+    "seen": 1796193177.8625357,
+    "ast_hash": "282fe4c11b7f1fe75a563b2a5634bba1",
+    "semantic_hash": ""
+  },
+  "docs/bfm.md": {
+    "mtime": 1795523666.5594568,
+    "seen": 1796193177.8625362,
+    "ast_hash": "16857616c17cc2332999739094cd4bcc",
+    "semantic_hash": ""
+  },
+  "docs/data.md": {
+    "mtime": 1795441726.067259,
+    "seen": 1796193177.8625367,
+    "ast_hash": "e99d5158d46cfbdd9eab1dd76e51d725",
+    "semantic_hash": ""
+  },
+  "docs/development.md": {
+    "mtime": 1795852455.3267734,
+    "seen": 1796193177.8625374,
+    "ast_hash": "b3a7706735ab2c448421299b10e3c2e0",
+    "semantic_hash": ""
+  },
+  "docs/dynamics.md": {
+    "mtime": 1795441726.0681746,
+    "seen": 1796193177.862538,
+    "ast_hash": "b8845510b3c93aac646219a697a48f54",
+    "semantic_hash": ""
+  },
+  "docs/encoder.md": {
+    "mtime": 1795528805.0314887,
+    "seen": 1796193177.862539,
+    "ast_hash": "e941258b55b2f1220561f34b3d6ba02c",
+    "semantic_hash": ""
+  },
+  "docs/training.md": {
+    "mtime": 1796209330.2306652,
+    "seen": 1796209661.2965548,
+    "ast_hash": "2935ea92fc7f0d614db12210dec809f6",
+    "semantic_hash": ""
+  },
+  "configs/data/all_catalog.json": {
+    "mtime": 1795525777.8176827,
+    "seen": 1796193177.8624318,
+    "ast_hash": "a61b6ba314cb05242a9a0081f9c1ead1",
+    "semantic_hash": ""
+  },
+  "configs/data/local_pretraining_effect_v2.json": {
+    "mtime": 1796185221.600299,
+    "seen": 1796193177.862443,
+    "ast_hash": "4b4a96a2a161c9248eeefae563683447",
+    "semantic_hash": ""
+  },
+  "configs/data/local_pretraining_fd_context_v3.json": {
+    "mtime": 1796191648.0298247,
+    "seen": 1796193177.8624437,
+    "ast_hash": "a5d6be835d62d48f0bbb00108ee01044",
+    "semantic_hash": ""
+  },
+  "configs/data/local_pretraining_select.json": {
+    "mtime": 1796033231.7702494,
+    "seen": 1796193177.8624446,
+    "ast_hash": "f35c039b7a64be1d2109b4c04302c26d",
+    "semantic_hash": ""
+  },
+  "configs/data/poc_dynamics_ood.json": {
+    "mtime": 1796102967.0501094,
+    "seen": 1796193177.862445,
+    "ast_hash": "9d855ddafb3f61af249decae28781b36",
+    "semantic_hash": ""
+  },
+  "configs/data/pretraining_selected.json": {
+    "mtime": 1795769646.3267689,
+    "seen": 1796193177.8624456,
+    "ast_hash": "4a88314ab6a86fbf03f0b938951d96d5",
+    "semantic_hash": ""
+  },
+  "configs/data/zero_shot.json": {
+    "mtime": 1795441726.063606,
+    "seen": 1796193177.8624513,
+    "ast_hash": "187c9e8caf2f86670810f444f9e9bcf2",
+    "semantic_hash": ""
+  },
+  "configs/pretraining/local_poc_large.json": {
+    "mtime": 1796109147.053848,
+    "seen": 1796193177.862452,
+    "ast_hash": "3afe87bd1a3dc2c6a68c3bda9ca4ad50",
+    "semantic_hash": ""
+  },
+  "configs/pretraining/local_poc_large_effect_v2.json": {
+    "mtime": 1796185221.6009371,
+    "seen": 1796193177.8624527,
+    "ast_hash": "113426497e1d2786e0d985f345420314",
+    "semantic_hash": ""
+  },
+  "configs/pretraining/local_poc_large_fd_context_v3.json": {
+    "mtime": 1796191648.0306852,
+    "seen": 1796193177.8624532,
+    "ast_hash": "f28af21ecbce563b5504e99de5ac0b8e",
+    "semantic_hash": ""
+  },
+  "configs/pretraining/local_selected_large.json": {
+    "mtime": 1796097041.2586107,
+    "seen": 1796193177.8624535,
+    "ast_hash": "6f6950cb50d63183f37bbfe0c42a9a6a",
+    "semantic_hash": ""
+  },
+  "configs/pretraining/poc_large.json": {
+    "mtime": 1796105959.0340567,
+    "seen": 1796193177.8624542,
+    "ast_hash": "85dcf8b0e3f91889ee87b81afb412ca2",
+    "semantic_hash": ""
+  },
+  "configs/pretraining/selected_large.json": {
+    "mtime": 1796097386.3618572,
+    "seen": 1796193177.8624551,
+    "ast_hash": "9af7bef53e49feef8e46b9c50bbe6cc2",
+    "semantic_hash": ""
+  },
+  "configs/pretraining/zero_shot.json": {
+    "mtime": 1795528470.271719,
+    "seen": 1796193177.8624556,
+    "ast_hash": "a628ae6db58745d25c862201c321e553",
+    "semantic_hash": ""
+  },
+  "configs/rl/selected_lafan_local.json": {
+    "mtime": 1795528767.8493679,
+    "seen": 1796193177.86246,
+    "ast_hash": "d0a60e1dc8c02c134423c1607ffc4376",
+    "semantic_hash": ""
+  },
+  "configs/rl/zero_shot_procedural.json": {
+    "mtime": 1795441726.0649896,
+    "seen": 1796193177.8624601,
+    "ast_hash": "782ef30d4bf35e3f1d3ee59d34055472",
+    "semantic_hash": ""
+  },
+  "configs/splits/zero_shot.json": {
+    "mtime": 1795441726.0655527,
+    "seen": 1796193177.8624606,
+    "ast_hash": "401818bff9472dec35cb1bca928778f5",
+    "semantic_hash": ""
+  },
+  "configs/subsets/pretraining_poc.json": {
+    "mtime": 1796101171.9559848,
+    "seen": 1796193177.862461,
+    "ast_hash": "dba36b708e740f798e4cd1679b318a18",
+    "semantic_hash": ""
+  },
+  "model/adaptation.py": {
+    "mtime": 1795441726.0784924,
+    "seen": 1796193177.862463,
+    "ast_hash": "d71286e2cbd10a1af5b3ed420086f345",
+    "semantic_hash": ""
+  },
+  "model/centroidal.py": {
+    "mtime": 1795441726.0792568,
+    "seen": 1796193177.8624635,
+    "ast_hash": "34a4b241b39f66e591e90c92a86dd5c7",
+    "semantic_hash": ""
+  },
+  "model/conversion/catalog.py": {
+    "mtime": 1795441726.0805614,
+    "seen": 1796193177.8624668,
+    "ast_hash": "b1c1f30be07451f57b4868458254d6ad",
+    "semantic_hash": ""
+  },
+  "model/conversion/geometry.py": {
+    "mtime": 1795441726.081806,
+    "seen": 1796193177.8624692,
+    "ast_hash": "997b1b985b0c7f3c66d8c6744e85ebf5",
+    "semantic_hash": ""
+  },
+  "model/evaluation/__init__.py": {
+    "mtime": 1795097098.325856,
+    "seen": 1796193177.8624732,
+    "ast_hash": "9d59e82395adb6109f1d2b0f2ff57366",
+    "semantic_hash": ""
+  },
+  "model/evaluation/counterfactual.py": {
+    "mtime": 1795441726.0843847,
+    "seen": 1796193177.8624737,
+    "ast_hash": "7b72540e6bd9f4ec78b03d65e363ab3b",
+    "semantic_hash": ""
+  },
+  "model/evaluation/physics_metrics.py": {
+    "mtime": 1795097098.3263714,
+    "seen": 1796193177.8624742,
+    "ast_hash": "debfac3b5d9cb61cea5569cb26446149",
+    "semantic_hash": ""
+  },
+  "model/evaluation/probes.py": {
+    "mtime": 1795441726.0850148,
+    "seen": 1796193177.8624744,
+    "ast_hash": "10ee48f3ef8939b85a96ac9c3eefb34d",
+    "semantic_hash": ""
+  },
+  "model/evaluation/splits.py": {
+    "mtime": 1795441726.0853252,
+    "seen": 1796193177.862475,
+    "ast_hash": "6dc02e5b7d37b20eb166e1c8e14dd63c",
+    "semantic_hash": ""
+  },
+  "model/evaluation/statistics.py": {
+    "mtime": 1795441726.085804,
+    "seen": 1796193177.8624752,
+    "ast_hash": "2503a94eb5cc03dcd63c0f9c4f2f74fb",
+    "semantic_hash": ""
+  },
+  "model/fd_context.py": {
+    "mtime": 1796191555.3604681,
+    "seen": 1796193177.8624759,
+    "ast_hash": "9b3572adb973508879030452dec6e804",
+    "semantic_hash": ""
+  },
+  "model/morphology.py": {
+    "mtime": 1795441726.0874074,
+    "seen": 1796193177.8624773,
+    "ast_hash": "ba9aa1db5fc2cda8ec2cc4dba54f2f80",
+    "semantic_hash": ""
+  },
+  "model/rl/actions.py": {
+    "mtime": 1795441726.0896995,
+    "seen": 1796193177.8624804,
+    "ast_hash": "4feee7e0d4c569d10ff245f2d68f7295",
+    "semantic_hash": ""
+  },
+  "model/rl/constraints.py": {
+    "mtime": 1795441726.091263,
+    "seen": 1796193177.862482,
+    "ast_hash": "3168070a68f6146d5854eef688b8fc92",
+    "semantic_hash": ""
+  },
+  "model/rl/physics_replay.py": {
+    "mtime": 1795441726.0935845,
+    "seen": 1796193177.8624861,
+    "ast_hash": "0b3855aae355551fd2037e6f0f736141",
+    "semantic_hash": ""
+  },
+  "model/rl/retarget.py": {
+    "mtime": 1795441726.094122,
+    "seen": 1796193177.8624868,
+    "ast_hash": "da53d9ce20dfb6fbe1fd54edaef11d5c",
+    "semantic_hash": ""
+  },
+  "model/training/compilation.py": {
+    "mtime": 1796095603.1710377,
+    "seen": 1796193177.86249,
+    "ast_hash": "9fd737191530196b905f8f28c7659c72",
+    "semantic_hash": ""
+  },
+  "model/training/contacts.py": {
+    "mtime": 1795441726.095929,
+    "seen": 1796193177.8624907,
+    "ast_hash": "dd0df34e0e5f90127c3ab01d90342ea2",
+    "semantic_hash": ""
+  },
+  "model/training/eval_graph.py": {
+    "mtime": 1796060598.4028633,
+    "seen": 1796193177.862492,
+    "ast_hash": "bbb51e3221aeb23e2f9142fc39d42c58",
+    "semantic_hash": ""
+  },
+  "model/training/eval_loading.py": {
+    "mtime": 1796095511.6566386,
+    "seen": 1796193177.8624926,
+    "ast_hash": "9c7b3b845af68efd2938cf4c852b019b",
+    "semantic_hash": ""
+  },
+  "model/training/fd_logging.py": {
+    "mtime": 1796208460.2078657,
+    "seen": 1796208702.991875,
+    "ast_hash": "b37cda134340c9fa56a58adb144b0f30",
+    "semantic_hash": ""
+  },
+  "model/training/frame_store.py": {
+    "mtime": 1796187178.0544126,
+    "seen": 1796193177.8624935,
+    "ast_hash": "dbf79d15daf6ccd79ef49a883504ca5d",
+    "semantic_hash": ""
+  },
+  "model/training/online_store.py": {
+    "mtime": 1796058971.6647668,
+    "seen": 1796193177.8624947,
+    "ast_hash": "b28e195bafb61b775c9c75b521476e36",
+    "semantic_hash": ""
+  },
+  "model/training/procedural.py": {
+    "mtime": 1795441726.098418,
+    "seen": 1796193177.8624952,
+    "ast_hash": "ab521d424b9c5548d45cdea848c613c3",
+    "semantic_hash": ""
+  },
+  "model/training/profiling.py": {
+    "mtime": 1796010728.6115294,
+    "seen": 1796193177.8624957,
+    "ast_hash": "324fd3ea0a112df0dbe18ab6127a4b5f",
+    "semantic_hash": ""
+  },
+  "model/training/resampling.py": {
+    "mtime": 1795441726.0987105,
+    "seen": 1796193177.862496,
+    "ast_hash": "bb551e924eb4da210191e69ce49c91b5",
+    "semantic_hash": ""
+  },
+  "model/training/sampling.py": {
+    "mtime": 1795441726.0990384,
+    "seen": 1796193177.8624966,
+    "ast_hash": "1a827fa1407d48a919b5281edaf7cedc",
+    "semantic_hash": ""
+  },
+  "model/training/subset_cache.py": {
+    "mtime": 1796108077.6578434,
+    "seen": 1796193177.8624976,
+    "ast_hash": "4d33ef528082dce18b6c9923439b5247",
+    "semantic_hash": ""
+  },
+  "model/training/subsets.py": {
+    "mtime": 1796108077.6578434,
+    "seen": 1796193177.862498,
+    "ast_hash": "f9b7185f10a083baa276296270d3ef3c",
+    "semantic_hash": ""
+  },
+  "model/training/symmetry.py": {
+    "mtime": 1796191555.3204684,
+    "seen": 1796193177.8624985,
+    "ast_hash": "b96e6faeabb57338cc0e037788c39128",
+    "semantic_hash": ""
+  },
+  "model/training/transport.py": {
+    "mtime": 1796060598.4028633,
+    "seen": 1796193177.8624995,
+    "ast_hash": "9ebfdcfcc114119ab38711a97895a5d9",
+    "semantic_hash": ""
+  },
+  "model/training/window_sampling.py": {
+    "mtime": 1796058971.7071378,
+    "seen": 1796193177.8625,
+    "ast_hash": "f890e08354043114a515a51c6d7e043f",
+    "semantic_hash": ""
+  },
+  "model/training/windowing.py": {
+    "mtime": 1796056649.2795632,
+    "seen": 1796193177.8625004,
+    "ast_hash": "122a976e9b2f7eba387e4b5b17016ae4",
+    "semantic_hash": ""
+  },
+  "scripts/adapt_da_get.py": {
+    "mtime": 1795441726.1022863,
+    "seen": 1796193177.862503,
+    "ast_hash": "24fb6501148ae1d06b9a9ad0e7da0911",
+    "semantic_hash": ""
+  },
+  "scripts/benchmark_pretraining.py": {
+    "mtime": 1796192331.6272283,
+    "seen": 1796193177.8625045,
+    "ast_hash": "20909eaeb880ea48829dea4873ba9005",
+    "semantic_hash": ""
+  },
+  "scripts/build_proposal_pdf.py": {
+    "mtime": 1795441726.1029985,
+    "seen": 1796193177.8625047,
+    "ast_hash": "583ae667be3ad68dc897f2566fc0b03d",
+    "semantic_hash": ""
+  },
+  "scripts/convert_datasets.py": {
+    "mtime": 1795441726.1035607,
+    "seen": 1796193177.862506,
+    "ast_hash": "0d4ed98c1ea81762171030dc4e06ee9d",
+    "semantic_hash": ""
+  },
+  "scripts/diagnose_effect.py": {
+    "mtime": 1796207796.4758856,
+    "seen": 1796208702.9918919,
+    "ast_hash": "44a62f4150c23890757454e5aaa8f9cd",
+    "semantic_hash": ""
+  },
+  "scripts/diagnose_fd.py": {
+    "mtime": 1796190407.9534342,
+    "seen": 1796193177.8625069,
+    "ast_hash": "ec6b95a84c8f9c4ae2c64a50c45eef6a",
+    "semantic_hash": ""
+  },
+  "scripts/diagnose_physics_location.py": {
+    "mtime": 1796107634.347098,
+    "seen": 1796193177.862507,
+    "ast_hash": "c77c115413a8fbb547b6438f0766be4b",
+    "semantic_hash": ""
+  },
+  "scripts/download_datasets.py": {
+    "mtime": 1795441726.1043043,
+    "seen": 1796193177.8625076,
+    "ast_hash": "7c8c5dfa42e50f6cd625d7bba1d58465",
+    "semantic_hash": ""
+  },
+  "scripts/evaluate_contact_detection.py": {
+    "mtime": 1795441726.1049554,
+    "seen": 1796193177.8625083,
+    "ast_hash": "4f91fb29490286065bb0848c104f665a",
+    "semantic_hash": ""
+  },
+  "scripts/evaluate_zero_shot.py": {
+    "mtime": 1795441726.1052957,
+    "seen": 1796193177.8625088,
+    "ast_hash": "14c907f000452dbbeb4038368f1ad73e",
+    "semantic_hash": ""
+  },
+  "scripts/fd_counterfactual.py": {
+    "mtime": 1796192331.6272283,
+    "seen": 1796193177.862509,
+    "ast_hash": "8072a06b3ee92b0a2ff2540584480269",
+    "semantic_hash": ""
+  },
+  "scripts/generate_morphologies.py": {
+    "mtime": 1795441726.1055992,
+    "seen": 1796193177.8625095,
+    "ast_hash": "0d0b84fd9e507136c98c83df76034d34",
+    "semantic_hash": ""
+  },
+  "scripts/generate_training_configs.py": {
+    "mtime": 1795531809.6069274,
+    "seen": 1796193177.86251,
+    "ast_hash": "d571c017bc835de4191f502d3e70dd68",
+    "semantic_hash": ""
+  },
+  "scripts/prepare_fd_context.py": {
+    "mtime": 1796192331.6272283,
+    "seen": 1796193177.8625112,
+    "ast_hash": "729461cb285c916069b109edc3bba2f8",
+    "semantic_hash": ""
+  },
+  "scripts/preprocess_physics_data.py": {
+    "mtime": 1796107634.3466218,
+    "seen": 1796193177.8625116,
+    "ast_hash": "c7dd23e1fdc1f3b59a205b8871537943",
+    "semantic_hash": ""
+  },
+  "scripts/pretraining_resume.py": {
+    "mtime": 1796181134.562698,
+    "seen": 1796193177.8625119,
+    "ast_hash": "3c026d711b5968dac4ade83e098fb0c6",
+    "semantic_hash": ""
+  },
+  "scripts/repair_effect_cache.py": {
+    "mtime": 1796186945.6789544,
+    "seen": 1796193177.8625124,
+    "ast_hash": "84ce51ba284a596463489444b2ca38ab",
+    "semantic_hash": ""
+  },
+  "scripts/retarget_motion.py": {
+    "mtime": 1795441726.106397,
+    "seen": 1796193177.8625126,
+    "ast_hash": "8402f551570b8ad36bc7e77093c90c2e",
+    "semantic_hash": ""
+  },
+  "scripts/run_pretraining.sh": {
+    "mtime": 1796209213.7919707,
+    "seen": 1796209661.2965186,
+    "ast_hash": "792895b3c655fab0e41f6c46188617af",
+    "semantic_hash": ""
+  },
+  "scripts/run_rl_training.sh": {
+    "mtime": 1795526555.8574126,
+    "seen": 1796193177.8625133,
+    "ast_hash": "19a37704e60d4cf4ae83fffa8415b510",
+    "semantic_hash": ""
+  },
+  "scripts/slurm/slurm_run.sh": {
+    "mtime": 1795769733.9251935,
+    "seen": 1796193177.8625138,
+    "ast_hash": "68a565d3a0ffa7117bb1ac54e5dadf28",
+    "semantic_hash": ""
+  },
+  "scripts/validate_effect_repair.py": {
+    "mtime": 1796185844.2195895,
+    "seen": 1796193177.8625152,
+    "ast_hash": "f14b18595c7ef0b9012726c27a1a0ca1",
+    "semantic_hash": ""
+  },
+  "tests/offline_ddp_worker.py": {
+    "mtime": 1796094728.8853827,
+    "seen": 1796193177.8625166,
+    "ast_hash": "9fb91b09bc7ccc4e2a16056cb0fbf9d9",
+    "semantic_hash": ""
+  },
+  "tests/test_adaptation.py": {
+    "mtime": 1795097098.3418498,
+    "seen": 1796193177.8625169,
+    "ast_hash": "b58a52e33d57d057d1edd2821414b04e",
+    "semantic_hash": ""
+  },
+  "tests/test_catalog.py": {
+    "mtime": 1795441726.107686,
+    "seen": 1796193177.862518,
+    "ast_hash": "96bc014d2f9e038e2fec0f9a0d8fe5bc",
+    "semantic_hash": ""
+  },
+  "tests/test_contacts.py": {
+    "mtime": 1795097098.3418498,
+    "seen": 1796193177.8625188,
+    "ast_hash": "d7c1bc0460ea657eeac70bd0066c36dc",
+    "semantic_hash": ""
+  },
+  "tests/test_docs.py": {
+    "mtime": 1795441726.1088226,
+    "seen": 1796193177.862522,
+    "ast_hash": "e64dfb9f95c6ef24613f39f178f687da",
+    "semantic_hash": ""
+  },
+  "tests/test_effect_diagnosis.py": {
+    "mtime": 1796183859.8263664,
+    "seen": 1796193177.8625224,
+    "ast_hash": "9616739c822d9d718d561caab2646282",
+    "semantic_hash": ""
+  },
+  "tests/test_effect_repair.py": {
+    "mtime": 1796186945.6789544,
+    "seen": 1796193177.8625226,
+    "ast_hash": "999999f06e91d6908d24430fe84b2fce",
+    "semantic_hash": ""
+  },
+  "tests/test_evaluation.py": {
+    "mtime": 1795097098.3429644,
+    "seen": 1796193177.8625238,
+    "ast_hash": "4e62c6cad6649f964e71a44f6c45dc98",
+    "semantic_hash": ""
+  },
+  "tests/test_fd_context.py": {
+    "mtime": 1796191757.7155926,
+    "seen": 1796193177.8625252,
+    "ast_hash": "e193c8f982d7e9c82b0ad0c07ef5939e",
+    "semantic_hash": ""
+  },
+  "tests/test_fd_diagnosis.py": {
+    "mtime": 1796190641.1244256,
+    "seen": 1796193177.8625255,
+    "ast_hash": "75f7031c4c14de5eade61aa57ef686b4",
+    "semantic_hash": ""
+  },
+  "tests/test_morphology.py": {
+    "mtime": 1795097098.344765,
+    "seen": 1796193177.862528,
+    "ast_hash": "82aa6ed0b9513a81c527db7326d943cf",
+    "semantic_hash": ""
+  },
+  "tests/test_offline_pretraining.py": {
+    "mtime": 1796103805.391662,
+    "seen": 1796193177.8625283,
+    "ast_hash": "89c24ab5b82d0bb3ad99baaafd31b692",
+    "semantic_hash": ""
+  },
+  "tests/test_offline_read_windows.py": {
+    "mtime": 1796113497.673157,
+    "seen": 1796193177.8625288,
+    "ast_hash": "4044ca47deb491b4f08c28baef787cd0",
+    "semantic_hash": ""
+  },
+  "tests/test_online_pretraining.py": {
+    "mtime": 1796022891.6905882,
+    "seen": 1796193177.862529,
+    "ast_hash": "2ccbdae2f51817b8f4487b89f7e30a9b",
+    "semantic_hash": ""
+  },
+  "tests/test_online_windows.py": {
+    "mtime": 1796060489.7991478,
+    "seen": 1796193177.8625293,
+    "ast_hash": "40dc5c3b89472f0b36055cfe0015420b",
+    "semantic_hash": ""
+  },
+  "tests/test_pretraining_performance.py": {
+    "mtime": 1796010728.6115294,
+    "seen": 1796193177.8625307,
+    "ast_hash": "5e69cf2050b995cacbdd54cf8899a76b",
+    "semantic_hash": ""
+  },
+  "tests/test_pretraining_resume.py": {
+    "mtime": 1796181114.618549,
+    "seen": 1796193177.8625314,
+    "ast_hash": "30bc848aef467b6f473a028c0374e8bc",
+    "semantic_hash": ""
+  },
+  "tests/test_pretraining_subsets.py": {
+    "mtime": 1796103674.7166176,
+    "seen": 1796193177.8625317,
+    "ast_hash": "b86abb95295ffa7f2425728fde82624f",
+    "semantic_hash": ""
+  },
+  "tests/test_retarget.py": {
+    "mtime": 1795097098.3451955,
+    "seen": 1796193177.862532,
+    "ast_hash": "fcc1dfea584fffc804c1e4b3100852cc",
+    "semantic_hash": ""
+  },
+  "tests/test_subset_preprocessing.py": {
+    "mtime": 1796108433.0409815,
+    "seen": 1796193177.8625324,
+    "ast_hash": "f4bf3536e569f054316a4f362f07da0d",
+    "semantic_hash": ""
+  },
+  "tests/test_symmetry.py": {
+    "mtime": 1795097098.3454044,
+    "seen": 1796193177.8625329,
+    "ast_hash": "7a3ccd813dbb5a1a940aed93aaac6d63",
+    "semantic_hash": ""
+  },
+  "tests/test_zero_shot.py": {
+    "mtime": 1795768579.1574275,
+    "seen": 1796193177.862534,
+    "ast_hash": "1be17ce77d90dcfaa59e12cb0fa08329",
+    "semantic_hash": ""
+  },
+  ".github/workflows/ci.yml": {
+    "mtime": 1795097098.3116941,
+    "seen": 1796193177.8625343,
+    "ast_hash": "3b4df2c1571a57540858ba01fdffd747",
+    "semantic_hash": ""
+  },
+  "docs/physics_features.md": {
+    "mtime": 1795441726.0692859,
+    "seen": 1796193177.8625395,
+    "ast_hash": "e624c35c64c58018e0a83ce093d78824",
+    "semantic_hash": ""
+  },
+  "docs/proposal/DA-GET-BFM_proposal_v4.md": {
+    "mtime": 1795441726.0697641,
+    "seen": 1796193177.8625398,
+    "ast_hash": "1a7c87bc492eb596d2ecb6dae38d4870",
+    "semantic_hash": ""
+  },
+  "docs/proposal/implementation_status.md": {
+    "mtime": 1795528741.2682943,
+    "seen": 1796193177.86254,
+    "ast_hash": "f122816592473e904242dccf3dbb97f7",
+    "semantic_hash": ""
+  },
+  "docs/references.md": {
+    "mtime": 1795441726.0748768,
+    "seen": 1796193177.8625412,
+    "ast_hash": "827259455fc1e6289a873f09a711db9e",
+    "semantic_hash": ""
+  },
+  "docs/twcc_nano5.md": {
+    "mtime": 1795852455.3267734,
+    "seen": 1796193177.8625426,
+    "ast_hash": "4b00e9c3aa7bd13ce8f76ff782812e78",
+    "semantic_hash": ""
+  },
+  "docs/zero_shot.md": {
+    "mtime": 1795528741.2682943,
+    "seen": 1796193177.862543,
+    "ast_hash": "9de05b1070f49b408bace8cfe6f86832",
+    "semantic_hash": ""
+  },
+  "docs/proposal/DA-GET-BFM_proposal_v4.pdf": {
+    "mtime": 1795441726.0740929,
+    "seen": 1796193177.8625445,
+    "ast_hash": "339becac8a29027ca349d19909911e80",
+    "semantic_hash": ""
+  },
+  "scripts/diagnose_fd_model.py": {
+    "mtime": 1796208853.0480218,
+    "seen": 1796209661.2965083,
+    "ast_hash": "2f42597cef9adf9a48f5063f7e0627ca",
+    "semantic_hash": ""
+  },
+  "tests/test_fd_model_diagnosis.py": {
+    "mtime": 1796195224.3344536,
+    "seen": 1796208702.9919188,
+    "ast_hash": "96aed87c4af9860bd6831958b912c984",
+    "semantic_hash": ""
+  },
+  "configs/pretraining/local_poc_large_fd_balanced_v4.json": {
+    "mtime": 1796209068.4613981,
+    "seen": 1796209661.2964363,
+    "ast_hash": "47eb8f1135a1576e559abfb096e685c6",
+    "semantic_hash": ""
+  },
+  "model/fd_training.py": {
+    "mtime": 1796208460.2084348,
+    "seen": 1796208702.9918523,
+    "ast_hash": "f7edf464f0b44eda3ee2e8c157c79549",
+    "semantic_hash": ""
+  },
+  "scripts/cache_fd_readout.py": {
+    "mtime": 1796208214.3031924,
+    "seen": 1796208702.9918902,
+    "ast_hash": "0cb2faf289e739adfcd190f2f7043c07",
+    "semantic_hash": ""
+  },
+  "scripts/repair_fd_readout.py": {
+    "mtime": 1796208797.6886442,
+    "seen": 1796209661.2965176,
+    "ast_hash": "7d5221caf514e83c32cb819f9fbff1ee",
+    "semantic_hash": ""
+  },
+  "tests/test_fd_readout.py": {
+    "mtime": 1796208460.2078657,
+    "seen": 1796208702.9919193,
+    "ast_hash": "6e08efb4db51512b1852858935ea2196",
+    "semantic_hash": ""
+  },
+  "tests/test_fd_training.py": {
+    "mtime": 1796207902.0586998,
+    "seen": 1796208702.9919198,
+    "ast_hash": "098ee2b758e6d4f527721d6e57dc44a7",
+    "semantic_hash": ""
+  }
+}

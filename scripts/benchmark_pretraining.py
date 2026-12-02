@@ -308,6 +308,8 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=4)
     parser.add_argument("--window-frames", type=int)
     parser.add_argument("--samples-per-window", type=int)
+    parser.add_argument("--offline-samples-per-window", type=int)
+    parser.add_argument("--offline-cache-mb", type=int)
     parser.add_argument(
         "--offline",
         action="store_true",
@@ -332,10 +334,18 @@ def main() -> None:
         help="Save diagnostic model weights; omitted by default to conserve disk.",
     )
     parser.add_argument(
+        "--save-checkpoint",
+        action="store_true",
+        help="Write a complete final diagnostic checkpoint, including optimizer/RNG states.",
+    )
+    parser.add_argument(
         "--eval-episodes",
         type=int,
         default=0,
         help="Also benchmark this many held-out episodes with the unchanged eval batch size.",
+    )
+    parser.add_argument(
+        "--eval-source", help="Optional exact source-name prefix for bounded evaluation"
     )
     parser.add_argument(
         "--profile-eval",
@@ -363,6 +373,8 @@ def main() -> None:
         disable_tqdm=True,
         resume_from_checkpoint=None,
     )
+    if options.save_checkpoint:
+        config.update(save_strategy="steps", save_steps=options.steps)
     if options.window_frames is not None:
         config["online_window_frames"] = options.window_frames
     if options.samples_per_window is not None:
@@ -373,6 +385,10 @@ def main() -> None:
             online_window_frames=0,
             online_samples_per_window=0,
         )
+    if options.offline_samples_per_window is not None:
+        config["offline_samples_per_window"] = options.offline_samples_per_window
+    if options.offline_cache_mb is not None:
+        config["offline_cache_mb"] = options.offline_cache_mb
     if options.compile:
         config.update(
             torch_compile=True,
@@ -402,9 +418,19 @@ def main() -> None:
                 raise ValueError(
                     "bounded evaluation requires held-out episodes and a positive count"
                 )
-            store = evaluation.episodes.subset(
-                range(min(options.eval_episodes, len(evaluation.episodes)))
-            )
+            candidates = list(range(len(evaluation.episodes)))
+            if options.eval_source:
+                candidates = [
+                    index
+                    for index in candidates
+                    if evaluation.records[
+                        evaluation.episodes.embodiment(index)
+                    ].name.split("/")[0]
+                    == options.eval_source
+                ]
+                if not candidates:
+                    raise ValueError("No evaluation episodes match --eval-source")
+            store = evaluation.episodes.subset(candidates[: options.eval_episodes])
             kwargs["eval_dataset"] = type(evaluation)(
                 evaluation.records,
                 store,
@@ -413,7 +439,7 @@ def main() -> None:
                 evaluation.group_variants,
             )
         trainer = original(*args, callbacks=[*callbacks, monitor], **kwargs)
-        if not options.save_model:
+        if not options.save_model and not options.save_checkpoint:
             trainer.save_model = skip_model_save
         # The entry point evaluates again unconditionally after training. This
         # bounded benchmark measures training, so omit that full-corpus pass.

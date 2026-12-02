@@ -48,7 +48,9 @@ class PhysicsPretrainingTrainer(Trainer):
 
     Attributes:
         sample_weights (torch.Tensor | None): Optional per-sample probabilities.
-        online_samples_per_window (int): Nonnegative locality group size.
+        online_samples_per_window (int): Nonnegative online locality group size.
+        offline_samples_per_window (int): Nonnegative Arrow locality group size.
+        offline_window_frames (int): Positive Arrow cache/sampler core window size.
         _compiled_execution (bool): Explicit or automatic model compilation is active.
         _runtime_compiled (bool): Automatic CUDA physics-model compilation is active.
         _cudagraph_training (bool): Single-device compilation needs stable used
@@ -67,7 +69,8 @@ class PhysicsPretrainingTrainer(Trainer):
 
     def __init__(
         self, *args: Any, sample_weights: torch.Tensor | None = None,
-        online_samples_per_window: int = 0, **kwargs: Any,
+        online_samples_per_window: int = 0, offline_samples_per_window: int | None = None,
+        offline_window_frames: int = 128, offline_cache_mb: int = 256, **kwargs: Any,
     ) -> None:
         """Create the trainer; arguments are those of ``transformers.Trainer``.
 
@@ -77,6 +80,11 @@ class PhysicsPretrainingTrainer(Trainer):
             online_samples_per_window (int): Nonnegative locality group size;
                 zero retains the default or weighted sampler. Positive values
                 require windowed online data and uniform sample weights.
+            offline_samples_per_window (int | None): Optional locality group size;
+                defaults to approximately 32 active windows for uniform Arrow training. Zero keeps the
+                original sampler. All samples remain in each epoch.
+            offline_window_frames (int): Positive Arrow core window size, default 128.
+            offline_cache_mb (int): Nonnegative worker-local read-cache MiB, default 256.
             **kwargs (Any): ``transformers.Trainer`` keyword arguments.
 
         Returns:
@@ -108,6 +116,20 @@ class PhysicsPretrainingTrainer(Trainer):
             self.args.torch_compile and self.args.torch_compile_mode == "reduce-overhead"
             and self.args.world_size == 1
         )
+        self.offline_window_frames = offline_window_frames
+        if offline_samples_per_window is None:
+            offline_samples_per_window = min(self._train_batch_size, max(8, (self._train_batch_size + 31) // 32)) if isinstance(store, ProcessedEpisodes) and sample_weights is None else 0
+        if (isinstance(offline_samples_per_window, bool) or not isinstance(offline_samples_per_window, int)
+                or not 0 <= offline_samples_per_window <= self._train_batch_size):
+            raise ValueError("offline_samples_per_window must be an integer between zero and train batch size")
+        if offline_samples_per_window and (not isinstance(store, ProcessedEpisodes) or sample_weights is not None):
+            raise ValueError("offline locality requires processed Arrow data and uniform sampling")
+        self.offline_samples_per_window = offline_samples_per_window
+        if isinstance(store, ProcessedEpisodes):
+            store.configure_read_windows(offline_window_frames, offline_cache_mb if offline_samples_per_window else 0)
+        eval_store = getattr(self.eval_dataset, "episodes", None)
+        if isinstance(eval_store, ProcessedEpisodes):
+            eval_store.configure_read_windows(offline_window_frames, offline_cache_mb)
         self._compiled_warmup_done = False
         if self._cudagraph_training:
             self.model.zero_grad = partial(self.model.zero_grad, set_to_none=False)
@@ -301,6 +323,15 @@ class PhysicsPretrainingTrainer(Trainer):
             otherwise the existing weighted/default sampler. Accelerate shards
             the resulting batches across ranks normally.
         """
+        if self.offline_samples_per_window:
+            dataset = args[0] if args else kwargs.get("train_dataset", self.train_dataset)
+            dataset = self.train_dataset if dataset is None else dataset
+            return WindowGroupedSampler(
+                dataset.index, self.offline_window_frames, self.offline_samples_per_window,
+                self._train_batch_size,
+                int(self.args.data_seed if self.args.data_seed is not None else self.args.seed),
+                lanes=max(1, self.args.dataloader_num_workers) * self.args.world_size,
+            )
         if self.online_samples_per_window:
             dataset = args[0] if args else kwargs.get("train_dataset", self.train_dataset)
             dataset = self.train_dataset if dataset is None else dataset
@@ -395,6 +426,8 @@ class PhysicsPretrainingTrainer(Trainer):
         Returns:
             None: Emits metrics through Trainer and clears phase accumulators.
             Components are copied together to avoid one CUDA sync per task.
+            FD sufficient statistics additionally produce per-process valid-label
+            losses, label counts over the logging interval, and coverage ratios.
         """
         phase, prefix = ("eval", "eval_loss_") if "eval_loss" in logs else ("train", "loss_")
         if phase == "train" and "loss" not in logs:
@@ -411,9 +444,15 @@ class PhysicsPretrainingTrainer(Trainer):
         if count:
             components = self._component_sums[phase]
             if components:
-                means = (torch.stack(list(components.values())) / count).cpu().tolist()
-                for name, value in zip(components, means):
-                    logs[f"{prefix}{name}"] = round(value, 6)
+                totals = torch.stack(list(components.values())).cpu().tolist()
+                means = [value / count for value in totals]
+                values = dict(zip(components, means))
+                for name, value in values.items():
+                    if not name.startswith("fd_stat_"):
+                        logs[f"{prefix}{name}"] = round(value, 6)
+                from model.training.fd_logging import summarize_fd_statistics
+
+                logs.update(summarize_fd_statistics(values, count, "eval_" if phase == "eval" else ""))
         self._component_sums[phase] = {}
         self._component_counts[phase] = 0
         return super().log(logs, start_time)

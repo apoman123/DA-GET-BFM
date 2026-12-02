@@ -293,14 +293,15 @@ def entry_complete(path: str | Path) -> bool:
 class _Shards:
     """Memory-mapped Arrow tables of a cache entry.
 
-    They are mapped when the entry is opened, so a view keeps working if the cache folder
-    is removed later (on POSIX systems); after pickling (a DataLoader worker started with
-    ``spawn``) they are mapped again on first use.
+    The first shard is mapped on open and additional shards are mapped on demand.
+    Already mapped tables remain valid after unlinking on POSIX systems; unopened
+    shards must remain accessible. Spawned workers lazily reopen requested shards.
 
     Attributes:
         path (Path): Directory containing the memory-mapped Arrow shards.
         count (int): Number of shard files.
-        _tables (list | None): Lazily mapped PyArrow tables.
+        _tables (dict[int, Any] | None): Requested shard IDs and memory-mapped
+            PyArrow tables; None before first access after worker serialization.
         _columns (dict): Per-(shard, key) chunk boundaries and pairs of list
             offsets and Arrow value arrays. Only metadata is cached; frame
             values remain memory-mapped until a requested range is copied.
@@ -320,7 +321,7 @@ class _Shards:
             OSError: A shard cannot be opened.
         """
         self.path, self.count = path, count
-        self._tables: list | None = None
+        self._tables: dict[int, Any] | None = None
         self._columns: dict[tuple[int, str], tuple[np.ndarray, list[tuple[np.ndarray, Any]]]] = {}
         self.table(0) if count else None
 
@@ -375,11 +376,24 @@ class _Shards:
         return np.array(pieces[0], copy=True) if len(pieces) == 1 else np.concatenate(pieces)
 
     def table(self, shard: int):
-        """Return the PyArrow table of one shard."""
+        """Map only the requested shard and retain its zero-copy Arrow table.
+
+        Args:
+            shard (int): Existing zero-based shard number.
+
+        Returns:
+            Any: Memory-mapped PyArrow table. Other shards remain unopened until
+            requested, avoiding repeated full-cache startup work in spawned workers.
+
+        Raises:
+            OSError: The requested shard cannot be opened.
+        """
         if self._tables is None:
+            self._tables = {}
+        if shard not in self._tables:
             from datasets import Dataset
 
-            self._tables = [Dataset.from_file(str(self.path / f"frames-{index:05d}.arrow")).data.table for index in range(self.count)]
+            self._tables[shard] = Dataset.from_file(str(self.path / f"frames-{shard:05d}.arrow")).data.table
         return self._tables[shard]
 
 
@@ -422,6 +436,13 @@ class ProcessedEpisodes(Sequence):
     Attributes:
         _batch_reads (dict): Temporary per-episode/key frame ranges owned by one
             synchronous DataLoader batch. Empty between batches and after pickling.
+        _read_windows (OrderedDict): Worker-local LRU of processed frame windows.
+        _read_window_bytes (int): Bytes retained by the window LRU.
+        _read_cache_limit (int): Nonnegative byte budget; zero disables the LRU.
+        _read_window_frames (int): Positive core frames per cached window.
+        _base (ProcessedEpisodes | None): Read-only base cache for a column
+            overlay, in identical episode order; None for standalone entries.
+        _merged_layouts (dict[int, dict]): Cached union of base/overlay layouts.
     """
 
     def __init__(self, path: str | Path, ids: Sequence[int] | None = None, _shared: tuple | None = None) -> None:
@@ -430,14 +451,15 @@ class ProcessedEpisodes(Sequence):
         Args:
             path (str | Path): Existing complete processed-cache directory.
             ids (Sequence[int] | None): Optional global episode IDs; all by default.
-            _shared (tuple | None): Internal metadata and shard-map pair reused
-                by split views; None reads metadata and maps the cache.
+            _shared (tuple | None): Internal metadata, shard maps, and optional
+                base store reused by split views; None opens the cache metadata.
 
         Returns:
             None: Opens metadata and initializes empty lazy and batch-read caches.
 
         Raises:
             FileNotFoundError: The path is not a complete processed cache.
+            ValueError: Overlay and base episode counts do not match.
             OSError: Metadata or an Arrow shard cannot be opened.
         """
         self.path = Path(path)
@@ -446,10 +468,20 @@ class ProcessedEpisodes(Sequence):
                 raise FileNotFoundError(f"{self.path} is not a complete processed-episode entry")
             meta = json.loads((self.path / "episodes.json").read_text())
             _shared = (meta, _Shards(self.path, int(meta["shards"])))
-        self._meta_all, self._shards = _shared
+        self._meta_all, self._shards = _shared[:2]
+        base_path = self._meta_all.get("base_cache")
+        self._base: ProcessedEpisodes | None = (_shared[2] if len(_shared) > 2 else ProcessedEpisodes(base_path)
+                      if base_path else None)
+        if self._base is not None and len(self._base) != len(self._meta_all["episodes"]):
+            raise ValueError("Overlay and base cache must have identical episode order/count")
+        self._merged_layouts: dict[int, dict[str, Any]] = {}
         self.ids = list(range(len(self._meta_all["episodes"]))) if ids is None else [int(index) for index in ids]
         self._lazy: OrderedDict[int, LazyEpisode] = OrderedDict()
         self._batch_reads: dict[tuple[int, str], list[tuple[int, int, torch.Tensor]]] = {}
+        self._read_windows: OrderedDict[tuple, tuple[int, int, dict[str, torch.Tensor]]] = OrderedDict()
+        self._read_window_bytes = 0
+        self._read_cache_limit = 0
+        self._read_window_frames = 128
 
     def __getstate__(self) -> dict[str, Any]:
         """Serialize input metadata while dropping process-local tensor caches.
@@ -461,7 +493,85 @@ class ProcessedEpisodes(Sequence):
         state = dict(self.__dict__)
         state["_lazy"] = OrderedDict()
         state["_batch_reads"] = {}
+        state["_read_windows"] = OrderedDict()
+        state["_read_window_bytes"] = 0
         return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Restore worker state, including views serialized before overlay support.
+
+        Args:
+            state (dict[str, Any]): Pickled instance attributes from __getstate__.
+
+        Returns:
+            None: Restores attributes and initializes optional layout metadata.
+        """
+        self.__dict__.update(state)
+        self._base = state.get("_base")
+        self._merged_layouts = {}
+
+    def configure_read_windows(self, frames: int, cache_mb: int) -> None:
+        """Enable bounded worker-local reuse of already-processed Arrow windows.
+
+        Args:
+            frames (int): Positive core window size matching the locality sampler.
+            cache_mb (int): Nonnegative per-worker MiB budget; zero disables reuse.
+
+        Returns:
+            None: Clears previous cached tensors and stores new limits. One
+            oversized window can exceed the budget. Current-batch views and
+            Arrow metadata are additional memory, not part of this LRU budget.
+
+        Raises:
+            ValueError: Limits are not integers in their accepted ranges.
+        """
+        if (isinstance(frames, bool) or not isinstance(frames, int) or frames < 1
+                or isinstance(cache_mb, bool) or not isinstance(cache_mb, int) or cache_mb < 0):
+            raise ValueError("read window frames must be positive and cache MiB nonnegative integers")
+        self._read_window_frames = frames
+        self._read_cache_limit = cache_mb * (1 << 20)
+        self._read_windows.clear()
+        self._read_window_bytes = 0
+
+    def _window_batch_reads(
+        self, episodes: dict[int, list[int]], history_size: int,
+        history_keys: Sequence[str], label_keys: Sequence[str],
+    ) -> None:
+        """Fill a batch's independent-read map from a bounded Arrow window LRU.
+
+        Args:
+            episodes (dict[int, list[int]]): View episode IDs and requested frames.
+            history_size (int): Nonnegative observation-history context.
+            history_keys (Sequence[str]): Columns needed for history slices.
+            label_keys (Sequence[str]): Optional per-frame/variant label columns.
+
+        Returns:
+            None: Populates the current batch map and updates the worker LRU.
+            Tensor values are copied only when frames() returns a sample slice.
+
+        Raises:
+            OSError: A requested Arrow range cannot be read.
+        """
+        width = self._read_window_frames
+        for episode, frames in episodes.items():
+            keys = tuple(dict.fromkeys(key for key in (*history_keys, *label_keys) if key in self._layout(episode)))
+            for core in sorted({frame // width for frame in frames}):
+                identity = (self.ids[episode], core, history_size, keys)
+                cached = self._read_windows.pop(identity, None)
+                if cached is None:
+                    start = max(0, core * width - history_size)
+                    stop = min(self.steps(episode), (core + 1) * width)
+                    values = self._read(episode, start, stop, keys)
+                    size = sum(value.numel() * value.element_size() for value in values.values())
+                    while self._read_windows and self._read_window_bytes + size > self._read_cache_limit:
+                        _, (_, _, removed) = self._read_windows.popitem(last=False)
+                        self._read_window_bytes -= sum(value.numel() * value.element_size() for value in removed.values())
+                    cached = (start, stop, values)
+                    self._read_window_bytes += size
+                self._read_windows[identity] = cached
+                start, stop, values = cached
+                for key, value in values.items():
+                    self._batch_reads.setdefault((episode, key), []).append((start, stop, value))
 
     @contextmanager
     def batch_reads(
@@ -494,6 +604,10 @@ class ProcessedEpisodes(Sequence):
                 raise IndexError((episode, frame))
             episodes.setdefault(episode, []).append(frame)
         try:
+            if self._read_cache_limit:
+                self._window_batch_reads(episodes, history_size, history_keys, label_keys)
+                yield
+                return
             for episode, frames in episodes.items():
                 if len(frames) == 1:
                     # Isolated random training reads cannot be coalesced.
@@ -521,14 +635,38 @@ class ProcessedEpisodes(Sequence):
         return torch.load(self.path / "records.pt", weights_only=False)
 
     def subset(self, ids: Sequence[int]) -> "ProcessedEpisodes":
-        """Return a view of some episodes of this view (indices relative to it)."""
-        return ProcessedEpisodes(self.path, [self.ids[int(index)] for index in ids], (self._meta_all, self._shards))
+        """Create a metadata-sharing view with the same window-cache limits.
+
+        Args:
+            ids (Sequence[int]): Episode positions relative to this view.
+
+        Returns:
+            ProcessedEpisodes: New view with empty tensor caches and inherited limits.
+        """
+        view = ProcessedEpisodes(self.path, [self.ids[int(index)] for index in ids],
+                                 (self._meta_all, self._shards, self._base))
+        view.configure_read_windows(self._read_window_frames, self._read_cache_limit // (1 << 20))
+        return view
 
     def _meta(self, index: int) -> dict[str, Any]:
         return self._meta_all["episodes"][self.ids[index]]
 
     def _layout(self, index: int) -> dict[str, Any]:
-        return self._meta_all["layouts"][self._meta(index)["layout"]]
+        """Return available base and overlay tensor descriptions for an episode.
+
+        Args:
+            index (int): Episode index relative to this view.
+
+        Returns:
+            dict[str, Any]: Tensor shapes/dtypes; overlay columns take precedence.
+        """
+        layout = self._meta_all["layouts"][self._meta(index)["layout"]]
+        if self._base is None:
+            return layout
+        identity = self.ids[index]
+        if identity not in self._merged_layouts:
+            self._merged_layouts[identity] = {**self._base._layout(identity), **layout}
+        return self._merged_layouts[identity]
 
     def __len__(self) -> int:
         return len(self.ids)
@@ -565,7 +703,8 @@ class ProcessedEpisodes(Sequence):
 
     def scalar(self, index: int, key: str, default: float | None = None) -> float | None:
         """Return a scalar of an episode (``dt``)."""
-        return self._meta(index)["scalars"].get(key, default)
+        fallback = self._base.scalar(self.ids[index], key, default) if self._base is not None else default
+        return self._meta(index)["scalars"].get(key, fallback)
 
     def frames(self, index: int, start: int, stop: int, keys: Sequence[str]) -> dict[str, torch.Tensor]:
         """Read frames ``start:stop`` of an episode for the given keys.
@@ -617,14 +756,29 @@ class ProcessedEpisodes(Sequence):
         meta, layout = self._meta(index), self._layout(index)
         count = stop - start
         output = {}
+        if self._base is not None:
+            overrides = self._meta_all["layouts"][meta["layout"]]
+            inherited = [key for key in keys if key not in overrides]
+            if inherited:
+                output.update(self._base._read(self.ids[index], start, stop, inherited))
+            keys = [key for key in keys if key in overrides]
         for key in keys:
             entry = layout[key]
             array = self._shards.read_column(meta["shard"], key, meta["row"] + start, meta["row"] + stop)
             output[key] = torch.from_numpy(array).to(_TORCH_TYPES[entry["dtype"]]).reshape(count, *entry["shape"])
         return output
 
-    def dataset(self):
-        """Return every frame of the entry as one ``datasets.Dataset`` (shards concatenated)."""
+    def dataset(self) -> Any:
+        """Return concatenated raw frames for a standalone cache.
+
+        Returns:
+            datasets.Dataset: All standalone Arrow shards, without episode keys.
+
+        Raises:
+            ValueError: A column overlay requires the episode-aware frames API.
+        """
+        if self._base is not None:
+            raise ValueError("Column overlays require frames(), not a flattened dataset()")
         from datasets import Dataset, concatenate_datasets
 
         shards = [Dataset.from_file(str(self.path / f"frames-{index:05d}.arrow")) for index in range(self._shards.count)]

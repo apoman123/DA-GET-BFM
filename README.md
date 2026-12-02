@@ -173,6 +173,13 @@ uv run python scripts/train_physics_da_get.py \
 uv run tensorboard --logdir runs    # watch the losses at http://localhost:6006
 ```
 
+The local launcher defaults to the paired-FD scratch profile. See
+[FD diagnosis and repair](docs/training.md#what-failed-in-the-earlier-fd-run),
+[FD log definitions](docs/training.md#reading-fd-logs), and
+[scratch training and progress controls](docs/training.md#retrain-from-random-weights).
+The documented checkpoint-40000 calibration results describe that saved model;
+a run from random weights requires its own validation.
+
 ### 4. Train the behavior foundation model
 
 This needs Isaac Lab and an NVIDIA GPU. Add `--simulator mujoco --device cpu` and small

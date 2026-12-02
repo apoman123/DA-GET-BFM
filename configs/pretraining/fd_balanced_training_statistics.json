@@ -1,0 +1,27 @@
+{
+  "anymal_ground": {
+    "anchor_scale": 0.3589814007282257,
+    "probe_scale": 1.0030969381332397,
+    "source_weight": 2.593969352446861
+  },
+  "g1_ground": {
+    "anchor_scale": 4.083211421966553,
+    "probe_scale": 20.08747100830078,
+    "source_weight": 2.7682081941269563
+  },
+  "go1_ground": {
+    "anchor_scale": 0.738860547542572,
+    "probe_scale": 2.4840526580810547,
+    "source_weight": 2.622051965356429
+  },
+  "procedural_humanoid": {
+    "anchor_scale": 2.2670199871063232,
+    "probe_scale": 18.88756561279297,
+    "source_weight": 0.423026763641575
+  },
+  "procedural_quadruped": {
+    "anchor_scale": 2.5290279388427734,
+    "probe_scale": 9.619250297546387,
+    "source_weight": 0.6631525737875257
+  }
+}

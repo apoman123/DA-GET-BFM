@@ -52,7 +52,6 @@ from typing import Any
 import numpy as np
 import torch
 
-from model.embodiment import EmbodimentGraph
 from model.physics import ActuatorSpec, actuator_tensors
 from model.training.episodes import EmbodimentRecord, Trajectory
 
@@ -282,7 +281,9 @@ def simulate_ground(
         generator (torch.Generator): Random source.
 
     Returns:
-        list[Trajectory]: Episodes with exact labels.
+        list[Trajectory]: Episodes with instantaneous dynamics labels and
+            independent, full-control-period torque probe rollouts. Probe
+            integration never advances or modifies the executed trajectory.
     """
     import mujoco
 
@@ -293,6 +294,8 @@ def simulate_ground(
     actuator = actuator_tensors(record.specs)
     joints = graph.num_joints
     peak = actuator["peak_torque"].numpy()
+    max_power = actuator["max_power"].numpy()
+    max_velocity = actuator["max_velocity"].numpy()
     kp = settings.get("gain_scale", 1.0) * 2.0 * peak  # peak torque at 0.5 rad of error
     kd = 0.03 * kp
     lower, upper = graph.lower.numpy(), graph.upper.numpy()
@@ -307,14 +310,17 @@ def simulate_ground(
     geometry = settings.get("geometry") or ContactGeometry()
     dt, timestep = settings["dt"], settings.get("timestep", 0.002)
     substeps = max(1, int(round(dt / timestep)))
-    surface = record.surface_contacts if record.surface_contacts is not None else len(record.contact_links) <= 2
-    feet = foot_points(record, geometry, surface)
     trajectories = []
     for episode in range(settings["episodes"]):
         friction = float(rng.uniform(*settings.get("friction", [0.5, 1.2])))
         model = mujoco.MjModel.from_xml_string(build_mjcf(record, kp, kd, geometry, friction, timestep))
         data = mujoco.MjData(model)
-        probe_data = mujoco.MjData(model)
+        probe_model = mujoco.MjModel.from_xml_string(build_mjcf(
+            record, kp, kd, geometry, friction, timestep, actuator_type="motor"
+        ))
+        probe_data = mujoco.MjData(probe_model)
+        state_spec = mujoco.mjtState.mjSTATE_INTEGRATION
+        snapshot = np.empty(mujoco.mj_stateSize(model, state_spec))
         foot_geoms = {}
         for geom in range(model.ngeom):
             name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, geom) or ""
@@ -347,7 +353,7 @@ def simulate_ground(
         omega_n = math.sqrt(GRAVITY / max(height0, 0.1))  # linear inverted pendulum (Kajita et al. 2001)
         push = np.zeros(3)
         push_left = 0
-        log: dict[str, list] = {key: [] for key in ("q", "qd", "qdd", "tau", "cmd", "R", "x", "v", "w", "a", "alpha", "contact", "ext", "probe", "probe_exec", "probe_acc", "probe_base")}
+        log: dict[str, list] = {key: [] for key in ("q", "qd", "qdd", "tau", "cmd", "R", "x", "v", "w", "a", "alpha", "contact", "ext", "probe", "probe_exec", "probe_acc", "probe_base", "next_q", "next_qd", "next_R", "next_x", "next_v", "next_w", "next_valid")}
         settle = int(0.3 / dt)
         for step in range(settings["steps"] + settle):
             if step >= settle and (step - settle) % settings["interval"] == 0:
@@ -361,22 +367,30 @@ def simulate_ground(
             push_left = max(push_left - 1, 0)
             current_push = push if push_left > 0 else np.zeros(3)
 
-            def apply_external() -> None:
-                data.xfrc_applied[1, :3] = current_push
-                data.xfrc_applied[1, 3:] = 0.0
+            def apply_external(state: Any) -> None:
+                """Update the push and spotter wrench for one simulation state.
+
+                Args:
+                    state (mujoco.MjData): Executed or independently forked data.
+
+                Returns:
+                    None: Mutates the state's base applied wrench in world axes.
+                """
+                state.xfrc_applied[1, :3] = current_push
+                state.xfrc_applied[1, 3:] = 0.0
                 if assist > 0:
                     # Spotter: torque toward upright, horizontal spring to the start point.
-                    rotation = data.xmat[1].reshape(3, 3)
+                    rotation = state.xmat[1].reshape(3, 3)
                     tilt = np.cross(rotation[:, 2], np.array([0.0, 0.0, 1.0]))
-                    angular = rotation @ data.qvel[3:6]
+                    angular = rotation @ state.qvel[3:6]
                     angular[2] = 0.0
-                    data.xfrc_applied[1, 3:] = assist * mgh * (tilt - 0.15 / omega_n * angular)
-                    horizontal = data.qpos[0:3] - anchor
-                    velocity = data.qvel[0:3].copy()
+                    state.xfrc_applied[1, 3:] = assist * mgh * (tilt - 0.15 / omega_n * angular)
+                    horizontal = state.qpos[0:3] - anchor
+                    velocity = state.qvel[0:3].copy()
                     horizontal[2] = velocity[2] = 0.0
-                    data.xfrc_applied[1, :3] += -assist * graph.total_mass * omega_n**2 * (horizontal + 0.5 / omega_n * velocity)
+                    state.xfrc_applied[1, :3] += -assist * graph.total_mass * omega_n**2 * (horizontal + 0.5 / omega_n * velocity)
 
-            apply_external()
+            apply_external(data)
             command = target
             data.ctrl[:] = command[actuator_joint]
             mujoco.mj_forward(model, data)
@@ -408,27 +422,51 @@ def simulate_ground(
                 log["contact"].append(contact)
                 log["ext"].append(np.concatenate([external_force, np.cross(center_base, external_force) + external_torque]))
                 probes, executed, accelerations, base_accelerations = [], [], [], []
+                next_values = {key: [] for key in ("q", "qd", "R", "x", "v", "w", "valid")}
+                mujoco.mj_getState(model, data, snapshot, state_spec)
                 for _ in range(settings.get("probes", 0)):
                     fraction = math.exp(rng.uniform(math.log(settings.get("probe_minimum", 0.02)), math.log(settings.get("probe_range", 2.0))))
                     torque = rng.choice([-1.0, 1.0], joints) * fraction * peak * rng.uniform(0, 1, joints)
-                    probe_data.qpos[:] = data.qpos
-                    probe_data.qvel[:] = data.qvel
-                    probe_data.xfrc_applied[:] = data.xfrc_applied
-                    q_now, qd_now = data.qpos[joint_qpos], data.qvel[joint_dof]
-                    probe_data.ctrl[:] = (q_now + (torque + kd * qd_now) / np.maximum(kp, 1e-9))[actuator_joint]
-                    mujoco.mj_forward(model, probe_data)
+                    mujoco.mj_setState(probe_model, probe_data, snapshot, state_spec)
+                    speed = np.abs(probe_data.qvel[joint_dof])
+                    limit = np.where(speed <= max_velocity,
+                                     np.minimum(peak, max_power / np.maximum(speed, 1e-9)), 0.0)
+                    probe_data.ctrl[:] = np.clip(torque, -limit, limit)[actuator_joint]
+                    mujoco.mj_forward(probe_model, probe_data)
                     probe_acc, _ = _rotate_to_base(quaternion, probe_data.qacc[0:3])
                     probes.append(torque)
                     executed.append(probe_data.qfrc_actuator[joint_dof].copy())
                     accelerations.append(probe_data.qacc[joint_dof].copy())
                     base_accelerations.append(np.concatenate([probe_acc, probe_data.qacc[3:6]]))
+                    # Re-evaluate actuator limits and contact dynamics at every
+                    # physics step; never extrapolate a stiff contact impulse.
+                    for _substep in range(substeps):
+                        speed = np.abs(probe_data.qvel[joint_dof])
+                        limit = np.minimum(peak, max_power / np.maximum(speed, 1e-9))
+                        limit = np.where(speed <= max_velocity, limit, 0.0)
+                        probe_data.ctrl[:] = np.clip(torque, -limit, limit)[actuator_joint]
+                        apply_external(probe_data)
+                        mujoco.mj_step(probe_model, probe_data)
+                    next_linear, next_rotation = _rotate_to_base(probe_data.qpos[3:7], probe_data.qvel[:3])
+                    next_values["q"].append(probe_data.qpos[joint_qpos].copy())
+                    next_values["qd"].append(probe_data.qvel[joint_dof].copy())
+                    next_values["R"].append(next_rotation)
+                    next_values["x"].append(probe_data.qpos[:3].copy())
+                    next_values["v"].append(next_linear)
+                    next_values["w"].append(probe_data.qvel[3:6].copy())
+                    next_values["valid"].append(
+                        bool(np.isfinite(probe_data.qpos).all() and np.isfinite(probe_data.qvel).all()
+                             and abs(probe_data.time - data.time - substeps * timestep) < 1e-8)
+                    )
                 if probes:
                     log["probe"].append(np.stack(probes))
                     log["probe_exec"].append(np.stack(executed))
                     log["probe_acc"].append(np.stack(accelerations))
                     log["probe_base"].append(np.stack(base_accelerations))
+                    for key, values in next_values.items():
+                        log[f"next_{key}"].append(np.stack(values))
             for _ in range(substeps):
-                apply_external()
+                apply_external(data)
                 mujoco.mj_step(model, data)
             up = data.xmat[1].reshape(3, 3)[2, 2]
             if step >= settle and (data.qpos[2] < 0.5 * height0 or up < math.cos(math.radians(50))):
@@ -462,6 +500,16 @@ def simulate_ground(
                 probe_executed=tensor("probe_exec") if log["probe"] else None,
                 probe_accelerations=tensor("probe_acc") if log["probe"] else None,
                 probe_base_accelerations=tensor("probe_base") if log["probe"] else None,
+                probe_next_positions=tensor("next_q") if log["probe"] else None,
+                probe_next_velocities=tensor("next_qd") if log["probe"] else None,
+                probe_next_base_orientation=tensor("next_R") if log["probe"] else None,
+                probe_next_base_position=tensor("next_x") if log["probe"] else None,
+                probe_next_base_linear_velocity=tensor("next_v") if log["probe"] else None,
+                probe_next_base_angular_velocity=tensor("next_w") if log["probe"] else None,
+                probe_next_valid=tensor("next_valid").bool() if log["probe"] else None,
+                fd_ground_geometry=dict(radius=geometry.radius, sole_offset=list(geometry.sole_offset),
+                                        foot_size=list(geometry.foot_size), normal_world=[0., 0., 1.], plane_offset=0.),
+                fd_ground_friction=friction,
             )
         )
     return trajectories

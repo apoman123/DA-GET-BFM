@@ -1,0 +1,184 @@
+\documentclass{article}
+\usepackage{amsmath,amssymb,graphicx}
+\newsavebox{\eqbox}
+\newcommand{\fitmath}[1]{\sbox{\eqbox}{$\displaystyle #1$}\ifdim\wd\eqbox>\linewidth\resizebox{\linewidth}{!}{\usebox{\eqbox}}\else\usebox{\eqbox}\fi}
+\usepackage[margin=0.6in]{geometry}
+\begin{document}
+\section*{DA-GET Physics Pretraining: Equation Source}
+Equations correspond to the accompanying PowerPoint. Source: current working tree, 2026-12-02.
+\subsection*{Slide 2: What pretraining learns}
+\[
+\fitmath{H=E_\theta(X,\mathcal{G},M,\mathcal{P}),\qquad H\in\mathbb{R}^{B\times J\times D}}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{total}}=\sum_{k\in\mathcal{K}_{\mathrm{active}}}\alpha_k\mathcal{L}_k}
+\]
+\subsection*{Slide 6: Observation tokens: history + hardware}
+\[
+\fitmath{T_i=[o_{vg}^{t-h+1:t};\ o_{vl,i}^{t-h+1:t};\ o_{fl,i}]}
+\]
+\[
+\fitmath{F=h(11+5)+6=406\quad\mathrm{when}\ h=25}
+\]
+\subsection*{Slide 8: Encoder method: graph + physics attention}
+\[
+\fitmath{A_{ij}=\frac{Q_i^\top K_j}{\sqrt{d}}+b_{\mathrm{SPD}}+b_{\mathrm{anc}}+b_{\mathrm{desc}}+b_M(\widetilde{M}_{ij})}
+\]
+\[
+\fitmath{\widetilde{M}_{ij}=\frac{M_{ij}}{\sqrt{M_{ii}M_{jj}}+\varepsilon_M}}
+\]
+\subsection*{Slide 9: States and action variants are different axes}
+\[
+\fitmath{H^{\mathrm{variant}}_v=H_{\mathrm{variant\_rows}[v]},\qquad H^{\mathrm{variant}}\in\mathbb{R}^{V\times J\times D}}
+\]
+\[
+\fitmath{Z=\mathrm{GraphMixer}\!\left(\mathrm{Linear}[H;E(x)],\mathcal{G}\right)}
+\]
+\subsection*{Slide 10: Normalization: compare robots on useful scales}
+\[
+\fitmath{s_i^a=s_i^R=\frac{\tau_i^{\mathrm{ref}}}{M_{ii}},\qquad s^{\mathrm{base}}=[g,g,g,g/L,g/L,g/L]}
+\]
+\[
+\fitmath{\Omega=\sqrt{g/L},\qquad \Delta p^*=\frac{\Delta p/L}{\Delta t\,\Omega},\quad v^*=\frac{v/L}{\Omega},\quad\omega^*=\frac{\omega}{\Omega}}
+\]
+\subsection*{Slide 11: Shared reduction and total objective}
+\[
+\fitmath{\bar\ell_b=\frac{\sum_i m_{bi}\ell_{bi}}{\max(1,\sum_i m_{bi})}}
+\]
+\[
+\fitmath{\mathcal{A}(\ell,m,w)=\frac{\sum_{b\in\mathcal{B}_m}w_b\bar\ell_b}{\max(\varepsilon,\sum_{b\in\mathcal{B}_m}w_b)},\qquad \mathcal{B}_m=\{b:\sum_i m_{bi}>0\}}
+\]
+\subsection*{Slide 13: 1. Forward kinematics -- loss\_fk}
+\[
+\fitmath{\ell_i^{\mathrm{FK}}=\lambda_p\|\hat p_i-p_i\|_2^2+\mathbf{1}_{\mathrm{orient}}\lambda_R d_{SO(3)}(\hat R_i,R_i)^2}
+\]
+\[
+\fitmath{d_{SO(3)}(\hat R,R)=\arccos\!\left(\mathrm{clip}\!\left(\frac{\mathrm{tr}(\hat R^\top R)-1}{2}\right)\right),\quad\mathcal{L}_{\mathrm{FK}}=\mathcal{A}(\ell^{\mathrm{FK}},m^{\mathrm{joint}},1)}
+\]
+\subsection*{Slide 14: 2. Forward dynamics -- loss\_fd}
+\[
+\fitmath{e_i^{\mathrm{FD}}=\hat y_i-\frac{\ddot q_i}{s_i^a},\qquad \mathcal{L}_{\mathrm{FD,joint}}=\mathcal{A}((e^{\mathrm{FD}})^2,m^{\mathrm{FD}},w)}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{FD}}=\mathcal{L}_{\mathrm{FD,joint}}+\lambda_b\left\langle\frac{1}{6}\|\hat y^{\mathrm{base}}-y^{\mathrm{base}}\|_2^2\right\rangle_{\mathrm{base\ valid}}}
+\]
+\subsection*{Slide 15: FD observed context: a task-only branch}
+\[
+\fitmath{H^{\mathrm{FD}}=\mathrm{LayerNorm}\!\left(H+\mathrm{MLP}(C^{\mathrm{obs}})\right)}
+\]
+\[
+\fitmath{F^*=F/(mg),\qquad N^*=N/(mgL),\qquad d^*=d/L}
+\]
+\subsection*{Slide 16: 3. Inverse dynamics -- loss\_id}
+\[
+\fitmath{z_i=\frac{\tau_i^{\mathrm{required}}}{\tau_i^{\mathrm{cont}}+\varepsilon},\qquad e_i=\frac{[P((\hat z-z)\odot(\tau^{\mathrm{cont}}+\varepsilon))]_i}{\tau_i^{\mathrm{cont}}+\varepsilon}}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{ID}}=\mathcal{A}(e_i^2,m^{\mathrm{ID}},w)}
+\]
+\subsection*{Slide 17: 4. Contact-constrained response -- loss\_response}
+\[
+\fitmath{G=\left[M^{-1}-M^{-1}J_c^\top(J_cM^{-1}J_c^\top)^\dagger J_cM^{-1}\right]S^\top,\qquad\delta\dot\nu=G\delta\tau}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{R}}=\mathcal{A}\!\left(\left(\hat y_i-\delta\ddot q_i/s_i^R\right)^2,m^{\mathrm{R}},1\right)+\lambda_b\langle\mathrm{MSE}_6^{\mathrm{base}}\rangle}
+\]
+\subsection*{Slide 18: 5. Inverse response -- loss\_inverse\_response}
+\[
+\fitmath{z_i=\delta\tau_i/\tau_i^{\mathrm{peak}},\qquad e_i=\frac{[P((\hat z-z)\odot(\tau^{\mathrm{peak}}+\varepsilon))]_i}{\tau_i^{\mathrm{peak}}+\varepsilon}}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{R}^{-1}}=\mathcal{A}(e_i^2,m^{\mathrm{R}^{-1}},1),\qquad G(I-P)=0}
+\]
+\subsection*{Slide 19: 6. Motor capability -- loss\_motor}
+\[
+\fitmath{\ell_i^{\mathrm{motor}}=\frac{\lambda_f}{2}\sum_{r=1}^2\mathrm{BCE}(\hat f_{ir},f_{ir})+\lambda_m\frac{\sum_{k=1}^5v_{ik}\mathrm{Huber}_\delta(\hat m_{ik}-m_{ik})}{\max(1,\sum_kv_{ik})}}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{motor}}=\mathcal{A}(\ell^{\mathrm{motor}},m^{\mathrm{motor}},1),\qquad \tau_i^{\mathrm{request}}=K_{p,i}(a_i-q_i)-K_{d,i}\dot q_i}
+\]
+\subsection*{Slide 20: Motor labels: five margins and two flags}
+\[
+\fitmath{m^{\mathrm{peak}}=1-\frac{|\tau^{\mathrm{request}}|}{\tau^{\max}(\dot q)+\varepsilon},\quad m^{\mathrm{cont}}=1-\frac{|\tau^{\mathrm{request}}|}{\tau^{\mathrm{cont}}+\varepsilon},\quad m^{\mathrm{power}}=1-\frac{|\tau^{\mathrm{request}}\dot q|}{P^{\max}+\varepsilon}}
+\]
+\[
+\fitmath{m^{\mathrm{speed}}=1-\frac{|\dot q|}{\omega^{\max}+\varepsilon},\qquad m^{\mathrm{position}}=\frac{\min(q-q^{\min},q^{\max}-q)}{(q^{\max}-q^{\min})/2}}
+\]
+\subsection*{Slide 21: 7. Action effect -- loss\_effect}
+\[
+\fitmath{\ell_i^{\mathrm{effect}}=\lambda_p\|\widehat{\Delta p}_i^*-\Delta p_i^*\|_2^2+\lambda_Rd_{SO(3)}(\hat R_i,R_i)^2}
+\]
+\[
+\fitmath{\qquad+\lambda_v\|\hat v_i^*-v_i^*\|_2^2+\lambda_\omega\|\hat\omega_i^*-\omega_i^*\|_2^2,\quad \mathcal{L}_{\mathrm{effect}}=\mathcal{A}(\ell^{\mathrm{effect}},m^{\mathrm{effect}},1)}
+\]
+\subsection*{Slide 22: Effect residual prediction and label alignment}
+\[
+\fitmath{\widehat{\Delta p}^{*}=\Delta p_{\mathrm{ref}}^{*}+r_p,\quad\hat v^{*}=v_{\mathrm{ref}}^{*}+r_v,\quad\hat\omega^{*}=\omega_{\mathrm{ref}}^{*}+r_\omega}
+\]
+\[
+\fitmath{\hat R=R_{\mathrm{res}}R_{\mathrm{ref}},\qquad R_{\mathrm{ref}}=\exp([\omega_t\Delta t]_\times)R_t}
+\]
+\subsection*{Slide 23: Structured interface: three head modes}
+\[
+\fitmath{u_j=\tau_j/a_j,\quad y_r=a_r\dot\nu_r/c,\quad \hat y=\hat f+\hat G u,\quad\hat u=\hat K(y-\hat f)}
+\]
+\[
+\fitmath{\hat G\in\mathbb{R}^{(6+J)\times J},\quad\hat K\in\mathbb{R}^{J\times(6+J)},\quad\hat f\in\mathbb{R}^{6+J}}
+\]
+\subsection*{Slide 24: 8--9. Operator and inverse consistency losses}
+\[
+\fitmath{\widetilde G=A G A_j/c,\quad c=\mathrm{mean}_j(a_j^2/M_{jj}),\quad \hat G=(WW^\top+\mathrm{diag}(\mathrm{softplus}(d)))_{:,\mathrm{joint}}}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{operator}}=\left\langle\frac{\|V\odot(\hat G-\widetilde G)\|_F^2}{\max(\varepsilon,\|V\odot\widetilde G\|_F^2)}\right\rangle,\quad\mathcal{L}_{\mathrm{consistency}}=\left\langle\frac{\|V\odot(\hat G\hat K\hat G-\hat G)\|_F^2}{\max(\varepsilon,\|V\odot\hat G\|_F^2)}\right\rangle}
+\]
+\subsection*{Slide 25: Optional mass metric for FD and response}
+\[
+\fitmath{\widetilde M_{ij}=\frac{M_{ij}}{\sqrt{M_{ii}M_{jj}}+\varepsilon},\qquad e_m=m\odot e}
+\]
+\[
+\fitmath{\ell_b^{\mathrm{mass}}=\frac{e_m^\top\widetilde M e_m}{\max(1,\sum_i m_i)}}
+\]
+\subsection*{Slide 26: 10. Effect rollout -- loss\_effect\_rollout}
+\[
+\fitmath{\dot q'=\dot q+\Delta t\,\widehat{\ddot q},\qquad q'=q+\Delta t\,\dot q',\qquad(p',R')=\mathrm{FK}(q')}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{effect\_rollout}}=\left\langle\|\widehat{\Delta p}^{*}-\Delta p^{*}\|_2^2+d_{SO(3)}(\hat R',R')^2\right\rangle_{\mathrm{valid\ effect}}}
+\]
+\subsection*{Slide 27: 11. Contact classification -- loss\_contact}
+\[
+\fitmath{\hat c_i=\mathrm{MLP}_{\mathrm{contact}}(H_i),\qquad\mathcal{L}_{\mathrm{contact}}=\mathcal{A}(\mathrm{BCE}(\hat c_i,c_i),m^{\mathrm{contact}},1)}
+\]
+\[
+\fitmath{\mathrm{BCE}(x,y)=\log(1+e^x)-yx}
+\]
+\subsection*{Slide 28: 12. Centroidal prediction -- loss\_centroidal}
+\[
+\fitmath{\mathcal{L}_{\mathrm{centroidal}}=\frac{1}{B}\sum_b\frac{\sum_{d=1}^{21}v_{bd}(\hat z_{bd}-z_{bd})^2}{\max(1,\sum_dv_{bd})}}
+\]
+\[
+\fitmath{\mathrm{units}:\quad L,\ m\sqrt{gL},\ mL\sqrt{gL},\ mL^2,\ mg,\ mgL}
+\]
+\subsection*{Slide 29: 13. Specification deviation -- loss\_sysid}
+\[
+\fitmath{\theta_{ik}^{\mathrm{given}}=\eta_{ik}\theta_{ik}^{\mathrm{true}},\qquad z_{ik}=\log\frac{\theta_{ik}^{\mathrm{true}}}{\theta_{ik}^{\mathrm{given}}}=-\log\eta_{ik}}
+\]
+\[
+\fitmath{\ell_i^{\mathrm{sysid}}=\frac{\sum_{k=1}^{4}v_{ik}(\hat z_{ik}-z_{ik})^2}{\max(1,\sum_kv_{ik})},\qquad\mathcal{L}_{\mathrm{sysid}}=\mathcal{A}(\ell^{\mathrm{sysid}},m^{\mathrm{sysid}},1)}
+\]
+\subsection*{Slide 30: 14. Masked physics modeling -- loss\_mask}
+\[
+\fitmath{\ell^g_{bi}=\frac{1}{D_g}\sum_d(\hat x^g_{bid}-\mathrm{scaled}(x^g_{bid}))^2}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{mask}}=\frac{\sum_{g\in\mathcal{G}'}\mathcal{A}(\ell^g,m^g,1)}{\max(1,|\mathcal{G}'|)},\qquad\mathcal{G}'=\{g:\mathrm{any}(m^g)\}}
+\]
+\subsection*{Slide 33: Training recipe and evaluation interpretation}
+\[
+\fitmath{\mathcal{L}_{\mathrm{FD}}=\mathcal{L}_{\mathrm{FD,joint}}+\mathcal{L}_{\mathrm{FD,base\ linear}}+\mathcal{L}_{\mathrm{FD,base\ angular}}}
+\]
+\[
+\fitmath{\mathcal{L}_{\mathrm{effect}}=\mathcal{L}_{p}+\mathcal{L}_{R}+\mathcal{L}_{v}+\mathcal{L}_{\omega}\quad\mathrm{(already\ internally\ weighted)}}
+\]
+\end{document}

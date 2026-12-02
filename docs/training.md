@@ -26,6 +26,12 @@ their labels, physics masking, the Hugging Face `Trainer`, and data configuratio
   - [Data config](#data-config)
   - [Values taken from papers in the shipped configs](#values-taken-from-papers-in-the-shipped-configs)
 - [References](#references)
+- [Paired FD angular training](#paired-fd-angular-training)
+  - [What failed in the earlier FD run](#what-failed-in-the-earlier-fd-run)
+  - [Reading FD logs](#reading-fd-logs)
+  - [Local validation at checkpoint 40000](#local-validation-at-checkpoint-40000)
+  - [Retrain from random weights](#retrain-from-random-weights)
+  - [Progress bar and resuming](#progress-bar-and-resuming)
 
 ## Physics pretraining
 
@@ -245,6 +251,134 @@ applied torque or force; the second term is omitted when this set is empty.
 $\lambda_{\mathrm{base}}$ controls its weight. $m^{\mathrm{FD}}$ selects
 actuated joints of variants whose torque source has a positive weight $w_b$.
 
+This is the `fd_base_loss="mse"` objective. The current local paired profile
+replaces its base-angular term with the
+[paired angular objective](#paired-fd-angular-training), retaining the joint and
+base-linear definitions. Original angular MSE remains available for evaluation.
+
+**Diagnose FD label scales and observability.** FD combines normalized joint
+acceleration error with a separate six-dimensional base-acceleration MSE. The
+base linear and angular contributions each use the denominator six; the joint
+mass-metric option does not change this base loss. Large instantaneous contact
+or joint-limit accelerations can remain large after the Froude scale `g / L`.
+Effect's integrated next-state labels and FD's instantaneous acceleration labels
+are different objectives. Replacing FD acceleration with a control-period
+average while keeping instantaneous torque/ID targets would change that contract.
+
+Use the complete validation label audit without starting training:
+
+```bash
+uv run python scripts/diagnose_fd.py \
+  configs/pretraining/local_poc_large_effect_v2.json \
+  --output runs/diagnostics/fd \
+  --rollouts .cache/physics_data/effect-v2-poc.rollouts
+```
+
+It writes `fd_audit.json` and record/source CSVs for a **zero predictor**, not
+trained-model errors. The overall result preserves original evaluation batches,
+including zero components for batches without eligible torque labels. Group
+tables average eligible variants within the specified source. These different
+denominators matter when comparing training and evaluation curves: training
+mixes sources, whereas evaluation can have many entirely unlabeled batches.
+Only exact torque labels and explicitly enabled measured torque labels count.
+
+`scripts/fd_counterfactual.py` constructs controlled MuJoCo snapshots with a
+fixed joint/base twist and torque but different known external wrench or base
+height relative to the floor. It compares every explicit encoder/FD input tensor
+and, optionally, a frozen model's predictions. The current observation/physics
+features do not directly include external wrench, absolute height above the
+floor, or ground-contact parameters. The raw trajectory's
+`base_external_wrench` is used in label processing, not supplied as FD input.
+Consequently different contexts can require different FD targets at identical
+model inputs. Histories can help infer context; this snapshot construction does
+not quantify the irreducible error over physically consistent full trajectories.
+
+For the coordinate check, `mj_objectAcceleration` must use `mjOBJ_XBODY` to
+express angular acceleration in the regular base frame. `mjOBJ_BODY` uses the
+principal-inertia frame. Call `mj_rnePostConstraint` first so the object API has
+constraint-inclusive accelerations; see the
+[MuJoCo API reference](https://mujoco.readthedocs.io/en/stable/APIreference/APIfunctions.html).
+
+**Observed FD conditioning.** The v3 profile
+`configs/pretraining/local_poc_large_fd_context_v3.json` introduced observed FD
+context. The current [v4 scratch profile](#retrain-from-random-weights) reuses
+its data JSON and observed context. `fd_context_mode="observed"` adds a separate
+FD-only correction to joint
+embeddings before FD interface/residual readouts. The encoder, observation token
+width, and other task readouts keep their input contract, so the contact head
+cannot read its current contact target through this branch. Legacy checkpoints
+use `fd_context_mode="none"`; the launcher rejects cross-mode resume/init rather
+than silently introducing or omitting context weights.
+
+The data option `fd_context=true` emits `fd_context [B, J, 24]`. Its first seven
+fields are current base-origin force divided by `mg`, moment divided by `mgL`,
+and wrench availability. The other seventeen fields are signed foot-ground gap,
+gap availability, observed contact and availability, ground friction and
+availability, base-frame ground normal and availability, collision radius,
+foot length/width, sole offset, and geometry availability. Distances are divided
+by `L`. Missing values are zero with availability zero; observed zero force has
+availability one. Neither acceleration labels nor probe next states are inputs.
+
+Prepare the small context overlay without recalculating physics labels:
+
+```bash
+uv run python scripts/prepare_fd_context.py \
+  configs/pretraining/local_poc_large_fd_context_v3.json \
+  --source-cache .cache/physics_data/effect-v2-poc \
+  --rollouts .cache/physics_data/effect-v2-poc.rollouts
+```
+
+This preserves all selected raw IDs, labels, and train/eval partitions. The
+context cache depends on the effect-v2 overlay and its original base cache;
+retain both. Legacy replay files did not store randomized ground friction, so
+the upgrade marks it unknown. New ground simulations record the actual friction
+and geometry. The new training output is
+`runs/pretraining_large_selected_poc_fd_context_v3`, separate from earlier runs.
+
+Observed mode logs `train/loss_fd_joint`, `train/loss_fd_base_linear`, and
+`train/loss_fd_base_angular` (and their `eval/` equivalents), whose sum is the
+original raw FD loss. In MSE mode this equals the optimization loss; paired mode
+logs that raw sum as `loss_fd_raw` and optimizes a different angular objective
+([metric definitions](#reading-fd-logs)). It also logs `fd_joint_label_count`,
+`fd_base_label_count`,
+`fd_total_variant_count`, their valid fractions, and known-wrench/geometry/contact
+fractions. Counts are per-process totals over the logging interval. The
+`fd_joint_valid_loss`, `fd_base_linear_valid_loss`, `fd_base_angular_valid_loss`,
+and `fd_valid_loss` metrics aggregate sufficient statistics over eligible labels
+instead of diluting losses with empty-label batches. These diagnostics do not
+change task weights, normalization, precision, or the training loss. In
+particular the base components remain divided by six and retain their configured
+base coefficient; large instantaneous-acceleration loss need not become small
+solely because its inputs are now more informative.
+
+Compare a saved model with a zero predictor on the same held-out FD labels:
+
+```bash
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 \
+  uv run python scripts/diagnose_fd_model.py \
+  configs/pretraining/local_poc_large_fd_context_v3.json \
+  runs/pretraining_large_selected_poc_fd_context_v3/checkpoint-10000 \
+  --output runs/diagnostics/fd_model_checkpoint_10000
+```
+
+The diagnostic uses CPU inference and the existing `prepared_cache`. By default,
+it evaluates every validation state with eligible base-acceleration supervision.
+`source.csv` separates executed and probe variants for each source, comparing
+base-angular model error with zero-prediction error on identical labels. Both
+losses retain the configured base coefficient and denominator six. Their ratio
+is the ratio of group error sums; values below one beat zero prediction.
+Physical angular RMSE averages three components and is reported in rad/s².
+`frames.csv` retains individual errors and episode/frame/variant identities;
+`selection.json` records coverage. These eligible-variant averages differ from
+Trainer's averages of original batches, which include unlabeled batches.
+
+Use `--frames-per-record N` for reproducible uniform sampling within eligible
+records; zero, the default, selects all eligible frames. Specification noise
+remains enabled as configured, while evaluation disables physics-token masking.
+`--wait-seconds N` can wait for the exact requested checkpoint without changing
+the running training process. No benchmark checkpoint is substituted if that
+checkpoint is unavailable.
+
 ### C. Inverse dynamics
 
 **Why this loss exists.** Forward dynamics asks what motion follows an
@@ -462,9 +596,12 @@ end-effector frames. $\Delta p_i=p_{i,t+1}-p_{i,t}$ is displacement;
 $R_{i,t+1}$, $v_{i,t+1}$, and $\omega_{i,t+1}$ are next orientation,
 linear velocity, and angular velocity. All are expressed in the base
 frame at time $t$, including known base motion. Displacement and linear
-velocity are divided by $L_e$ and then by their respective robot-level
-RMS; angular velocity is divided by its robot-level RMS. In this equation
-the symbols mean those normalized labels and predictions:
+velocity are first divided by $L_e$. With `target_normalization="data_rms"`,
+the three vector targets are then divided by their respective robot-level
+RMS. With `target_normalization="physics"`, the additional displacement
+scale is $\Delta t\sqrt{g/L_e}$ and the linear/angular velocity scale is
+$\sqrt{g/L_e}$. In this equation the symbols mean those normalized labels
+and predictions:
 
 $$
 \ell_i^{\mathrm{effect}}=
@@ -478,11 +615,97 @@ $$
 
 The four $\lambda$ values weight displacement, rotation, linear velocity,
 and angular velocity. $m^{\mathrm{effect}}$ selects configured end-effectors
-with a valid next state; the last trajectory frame has no such label.
+with a valid next state. The last executed frame has no recorded transition;
+an independently simulated probe can still have a valid rollout at that frame.
 The head receives the same action features as D and mixes them across joints.
 When a recording has no command and no known torque, the action features are
 zero (as at the first frame of an episode) and the head predicts the next frame
 from the state and its history alone; the target is still exact kinematics.
+
+**Diagnose effect errors.** Use a frozen checkpoint to compare all four
+components by configured record, source-name prefix, family, and executed/probe
+variant. This analysis uses CPU by default and does not change training:
+
+```bash
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 \
+  CUDA_VISIBLE_DEVICES='' uv run python scripts/diagnose_effect.py \
+  configs/pretraining/local_poc_large.json /path/to/checkpoint-110000 \
+  --output runs/diagnostics/effect --frames-per-record 24
+```
+
+The output includes `summary.json`, per-frame errors in `frames.csv`, and
+`record.csv`, `source.csv`, `family.csv`, `variant.csv`, and `overall.csv`.
+Sampling is uniform within each validation record, with inverse-probability
+weights and a fixed seed. Overall metrics average variants within frames so
+sources with more probes do not get extra frame weight. This approximates
+Trainer's average of homogeneous evaluation batch means; it does not reproduce
+mixed-batch and invalid-mask reductions exactly. Increase the frame limit or
+use `--sources g1_ground --frames-per-record 100000` to inspect an entire small
+source. The analysis currently requires grouped action variants and reports
+the validation records actually present, not all training embodiments.
+
+The stationary baseline holds current orientation with zero displacement and
+zero velocities. Persistence holds current orientation and displacement while
+preserving current velocities. Constant twist additionally integrates current
+linear and angular velocity. Baselines use only current state, including known
+base twist, and the checkpoint's loss coefficients and configured target
+normalization. The model's diagnostic effect path is checked against its full
+evaluation forward pass on the first batch.
+
+Older caches used instantaneous-acceleration extrapolation,
+`qd_next = qd + dt * qdd`, for simulated probe effects. Ground probes now fork
+the integration state into a separate motor model and step through the full
+control period with contact dynamics and speed/power/peak-torque limits.
+The executed trajectory is not advanced by these forks. Instantaneous probe
+accelerations still supervise FD/ID; recorded rollout next states supervise
+effect. Probes without recorded rollout states no longer fabricate effect
+labels; their FD/ID/motor supervision remains available. The cache version is
+9, so older standalone caches are not silently reused by new configurations.
+
+The repaired local profile is `configs/pretraining/local_poc_large_effect_v2.json`.
+It retains the original batch size, precision, optimizer settings, schedules,
+and PoC splits, with `effect_prediction_mode="residual"`. This mode predicts
+corrections around the causal constant-twist baseline, composing orientation
+residuals as rotations. The final output layer starts with zero vector residuals
+and identity rotation, so initial predictions equal that baseline. Legacy
+checkpoints retain `absolute` mode; their output weights are never silently
+reinterpreted as residuals. Restart the repaired profile from scratch rather
+than resuming the old optimizer. Residual mode also logs the four internally
+weighted components as `train/loss_effect_position`,
+`train/loss_effect_rotation`, `train/loss_effect_linear_velocity`, and
+`train/loss_effect_angular_velocity`, with corresponding `eval/` tags. These
+components sum to effect loss and are not added to total loss a second time.
+
+Select this historical effect-v2 profile with
+`PRETRAIN_CONFIG=configs/pretraining/local_poc_large_effect_v2.json`;
+the launcher now defaults to the [v4 scratch profile](#retrain-from-random-weights).
+The effect-v2 output directory is
+`runs/pretraining_large_selected_poc_effect_v2`, so automatic resume does not
+pick up old checkpoints. The dedicated data JSON uses `prepared_cache` to
+open a fingerprint-checked offline column overlay. Prepare it with:
+
+```bash
+uv run python scripts/repair_effect_cache.py \
+  configs/pretraining/local_poc_large_effect_v2.json \
+  --source-cache /path/to/original/selected-only-cache --workers 2
+```
+
+This command replays represented simulated sources using their original seeds,
+verifies unchanged executed states, and updates selected probe labels and
+current-state references. It reuses recorded-data sources and does not
+reprocess all sources. It preserves episode IDs and train/eval membership,
+checkpoints progress, and publishes the new cache atomically. The original
+cache is read-only and **must remain available**: the overlay stores changed
+columns rather than duplicating the full dataset. This local profile's cache
+and output live inside the WSL workspace. For another host, prepare a local
+cache/profile instead of copying an overlay without its base data.
+
+The bounded `scripts/validate_effect_repair.py` check freezes an existing
+encoder and fits only effect parameters on two original training episodes,
+evaluating on two original evaluation episodes. It checks learnability but
+cannot establish full-pretraining convergence or unseen-embodiment
+generalization. Inspect its full learning curve; repeated fitting on this
+small diagnostic set can overfit.
 
 ### Optional losses and implementation locations
 
@@ -934,6 +1157,41 @@ with `save_strategy="no"`. Evaluation scheduling is controlled separately by
 `eval_strategy` and `eval_steps`; best-model loading requires compatible save
 and evaluation schedules, as validated by TrainingArguments.
 
+### Resume with the local shell launcher
+
+`run_pretraining.sh` automatically resumes from the highest-numbered complete
+checkpoint in the configured `output_dir`. It checks Trainer metadata, model
+file presence, and ZIP checksums for optimizer, scheduler, and RNG states. This
+check supports this project's standard unsharded Trainer checkpoints; it does
+not validate model tensor contents or compatibility with a changed training
+configuration. Incomplete checkpoints are skipped without deleting them. If
+checkpoints exist but none passes validation, the launcher stops instead of
+silently discarding training progress. With no checkpoints, it starts a new run.
+
+```bash
+# Automatically resume the latest complete checkpoint (the default).
+bash scripts/run_pretraining.sh
+
+# Explicitly disable resume, including resume_from_checkpoint in the JSON.
+bash scripts/run_pretraining.sh --no-resume
+
+# Select a specific complete checkpoint; invalid paths stop the launcher.
+bash scripts/run_pretraining.sh --resume /path/to/checkpoint-110000
+
+# Environment alternative; command-line switches take precedence.
+PRETRAIN_RESUME=off bash scripts/run_pretraining.sh
+```
+
+`--resume off` also disables resume. Disabling resume starts from the model
+initialization configured in the JSON, without restoring optimizer or step
+state. It does not delete existing output files; use a separate `output_dir` to
+preserve an older run against future checkpoint name collisions. The launcher
+does not change the JSON, output directory, or training hyperparameters.
+
+The Python entry point also accepts a JSON config followed by `--resume
+auto|off|CHECKPOINT`. Without that override, direct Python launches retain the
+JSON's `resume_from_checkpoint` behavior.
+
 ### Offline acceleration and cluster launch
 
 Set `"online_preprocessing": false` in the cluster training JSON to use the
@@ -943,6 +1201,23 @@ history/label reads, preserving original sampler order, labels, and independent
 tensor ownership. Temporary read buffers are released after each worker batch;
 no new persistent cache format is required. Offline CUDA workers use `spawn` to
 avoid inheriting Arrow/CUDA thread locks after preprocessing.
+
+Offline uniform training also uses shuffled frame windows with worker/rank
+ownership. Its default visit size keeps approximately 32 windows active per worker
+(eight samples per visit at batch 256). Every indexed sample is still visited once
+per epoch, before normal distributed padding; batch membership/correlations change.
+Use the same sampler options for method/ablation comparisons. Weighted sampling
+retains its original sampler automatically.
+
+`offline_window_frames` defaults to 128 and `offline_cache_mb` to 256 MiB per
+worker/view. The read cache includes history context, returns independent sample
+copies, and evicts old windows. One oversized window and current-batch/Arrow
+metadata can exceed this tensor-cache budget. Persistent training and evaluation
+workers have separate budgets. Set `offline_samples_per_window=0` and
+`offline_cache_mb=0` for the original random-read training path. Arrow shards are
+opened only when requested; keep the cache files accessible during training.
+These implementation defaults require no changes to existing training JSON files
+and do not rebuild or change stored physics labels.
 
 Single-GPU offline loss-only FP32 evaluation also transfers window-sized messages
 and replays evaluation CUDA graphs while retaining the original model batch size
@@ -1496,3 +1771,233 @@ Checked against the publisher, proceedings, arXiv or repository on 2026-11-20.
 - Bo Ai, Liu Dai, Nico Bohlinger, Dichen Li, Tongzhou Mu, Zhanxin Wu, K. Fay, Henrik I.
   Christensen, Jan Peters, and Hao Su. *Towards Embodiment Scaling Laws in Robot
   Locomotion.* CoRL 2025, PMLR 305:3483–3515, arXiv:2505.05753.
+
+## Paired FD angular training
+
+### What failed in the earlier FD run
+
+The diagnosis concerns FD's base-angular output: predicted normalized base
+angular acceleration given the current observation history and applied effort.
+Joint and base-linear FD errors are evaluated separately. Variant 0 is the
+executed effort; probe variants change effort at the same initial state. Zero
+keeps the same inputs and labels and replaces the angular prediction with
+\(\hat{\boldsymbol\alpha}=\mathbf 0\). Its error uses the same normalization:
+
+\[
+\ell_{\mathrm{angular}}(v)
+=\frac{\lambda_{\mathrm{base}}}{6}
+\left\lVert\hat{\boldsymbol\alpha}_v-\boldsymbol\alpha_v\right\rVert_2^2.
+\]
+
+The checkpoint-10000 diagnosis found two problems on eligible validation labels:
+
+1. Executed angular MSE was 13.55, versus Zero's 5.81 (2.33 times larger).
+   The readout introduced substantial executed prediction error.
+2. Probes contributed 96.8% of total angular squared error. Procedural humanoid
+   probes contributed 68.2% and G1 probes 22.1%; the highest-error 1% of variants
+   contributed 48.6%. Shared absolute MSE therefore emphasized large probe
+   residuals while executed accuracy remained poor.
+
+Continuing the original objective showed a tradeoff: from checkpoint 30000 to
+40000, probe MSE improved from 124.61 to 114.55 while executed MSE worsened from
+8.71 to 10.93. This motivated separate executed anchors, paired action changes,
+robust residual penalties, and source-local probe protection. Error contribution
+is a squared-error statistic; gradient contribution is measured separately in
+the [checkpoint-40000 audit](#local-validation-at-checkpoint-40000).
+
+The optional `fd_base_loss: "paired"` profile separates executed anchors from
+counterfactual action changes. It requires grouped variants, observed FD context,
+`fd_angular_calibration: true`, and saved training-source statistics. Existing
+profiles retain their MSE objective and checkpoint format.
+
+The correction reads the action-mixed encoder pool, the original angular
+prediction, and six summaries comparing current applied effort with the previous
+requested effort in the causal observation history. It never reads source IDs,
+executed/probe flags, acceleration labels, or future observations. Source IDs and
+variant pairing affect supervision only. The correction starts as identity and
+preserves the three base-linear components exactly.
+
+For normalized angular residuals \(e_v=\hat\alpha_v-\alpha_v\), let \(v=0\)
+denote the executed variant. The angular training objective is
+
+\[
+\mathcal L_{\mathrm{angular}} =
+\operatorname{Huber}_1(e_0/s_c)
++0.1\operatorname{Huber}_1\left(
+\frac{e_v-e_0}{\sqrt{1+\operatorname{mean}[(\alpha_v-\alpha_0)^2]}}
+\right)
++0.3\operatorname{Huber}_3(e_v/p_c)
++30\operatorname{mean}_c\left[
+\operatorname{ReLU}\left(
+\operatorname{mean}_{v\in c,\,v>0}
+\frac{e_v^2-\operatorname{stopgrad}(\tilde e_v^2)}{p_c^2}
+\right)\right].
+\]
+
+Component means include angular coordinates; the second and third terms use
+eligible probes. Here \(\tilde e\) is the uncalibrated readout's residual.
+The positive guard is evaluated separately per source, so improvement in one
+source cannot cancel a regression in another. It is a soft training penalty;
+the offline publication gate separately checks every validation source.
+Executed RMS scales \(s_c\) and original probe residual RMS scales \(p_c\)
+are estimated only from fitting episodes, with floors \(\sqrt{0.02}\) and 1.
+Inverse source population weights apply to the first three terms during normal
+training. Uniform-source calibration minibatches already have balanced weights.
+Joint FD and base-linear MSE retain their original definitions.
+
+### Reading FD logs
+
+`fd` now reports the optimization objective for this profile. `fd_raw`,
+`fd_joint`, `fd_base_linear`, and `fd_base_angular` retain the original MSE
+definitions; `fd_raw` equals the sum of these three components. Continue to use
+the eligible-row diagnostic, rather than a Trainer mean diluted by unlabeled
+batches, to compare executed/probe performance with Zero.
+Paired profiles also log `fd_base_angular_SOURCE_KIND_valid_loss`, `zero_loss`,
+`to_zero`, and `label_count` for each training source and executed/probe kind.
+Empty groups emit counts without a misleading zero-error metric.
+
+| Console metric | Meaning | Comparison |
+| --- | --- | --- |
+| `loss_fd` | Current optimization objective, including paired angular terms | Its magnitude changes when switching from MSE to paired mode |
+| `loss_fd_raw` | Original joint + base-linear + base-angular MSE, averaged over logging batches | Compare only with the same normalization and batch population |
+| `fd_base_angular_valid_loss` | Original angular MSE aggregated over eligible variants | Use for raw prediction quality, with source/kind diagnostics |
+| `fd_base_angular_SOURCE_KIND_valid_loss` | Raw angular MSE for one source and executed/probe kind | Compare with the matching `fd_base_angular_SOURCE_KIND_zero_loss` |
+| `fd_base_angular_SOURCE_KIND_to_zero` | Group error sum divided by matching Zero error sum | Below 1 beats Zero on those samples |
+| `fd_base_angular_SOURCE_KIND_label_count` | Eligible variants contributing to that logging interval | Inspect counts alongside errors and ratios |
+
+TensorBoard prefixes these training keys with `train/`. A small `loss_fd` alone
+does not establish a reduction in original MSE after changing the objective.
+Short training windows can contain few examples or very small Zero errors;
+interpret ratios together with absolute errors and counts. Use the fixed
+validation diagnostic for model comparisons. Training physics masking and input
+specification noise also affect the population seen in live logs.
+
+Prepare and verify a warm start from a complete, uncalibrated checkpoint:
+
+```bash
+python scripts/cache_fd_readout.py CONFIG CHECKPOINT --output FEATURES
+python scripts/repair_fd_readout.py CHECKPOINT FEATURES --output REPAIR
+python scripts/diagnose_fd_model.py CONFIG REPAIR/model --output AUDIT
+```
+
+For an exact comparison with cached features, pass
+`--collator-rng-state FEATURES/eval_collator_rng.pt --batch-size 8` to the
+diagnostic. This pins input specification noise independently of parameter
+initialization in models with additional layers. The feature cache defaults to
+all G1 training states and caps other records at the requested frame count.
+
+The cache pins weight/configuration hashes and disjoint raw episode IDs. Fitting
+uses original training episodes; `episode % 5 == 0` within that split is reserved
+for choosing the calibration update. Original validation labels never enter
+gradient updates. This checks held-out episodes of represented embodiments,
+not generalization to unseen robots. The diagnostic still uses original labels,
+all eligible validation states, and the original MSE normalization. No labels
+are clipped and no high-error samples are removed.
+
+Publication requires every source's executed error to beat Zero, every source's
+probe error to improve over the same base checkpoint, and lower absolute error
+on both that checkpoint's fixed worst 1% cohort and the independently selected
+new worst 1% cohort. The report also includes P99 and the
+new worst-1% error share: this share can increase when ordinary samples improve
+faster. A robust objective controls gradient domination; it does not guarantee
+that the raw long-tail error distribution becomes uniform.
+
+The published `REPAIR/model` is model-only and is used with `init_from` in a new
+output directory. Initialize a fresh optimizer because the objective and
+parameter set changed. Do not optimizer-resume an MSE checkpoint into a paired
+profile. Keep the original complete checkpoint, optimizer, and logs available.
+
+### Local validation at checkpoint 40000
+
+The December 2 repair used 70,231 original training states and all 10,792
+eligible validation states (32,376 variants). Calibration update 3800 was chosen
+using the internal training-episode holdout. The saved model was then evaluated
+through its complete CPU forward pass with identical noise, targets, and variant
+IDs. All 499 original parameter tensors remain bitwise identical; only the six
+calibration parameter tensors were added.
+
+| Source | Executed before | Executed after | Zero executed | Probe before | Probe after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ANYmal | 0.0691 | 0.0177 | 0.0641 | 0.7080 | 0.3229 |
+| G1 | 54.4110 | 3.2446 | 13.8208 | 216.0533 | 182.7106 |
+| Go1 | 0.7054 | 0.0400 | 0.4301 | 3.3176 | 2.2137 |
+| Procedural humanoid | 4.4538 | 0.5176 | 5.1496 | 138.0828 | 123.0315 |
+| Procedural quadruped | 12.5499 | 0.6168 | 7.1408 | 73.5432 | 39.9275 |
+| All | 10.9302 | 0.7644 | 5.8127 | 114.5504 | 95.7427 |
+
+These are original normalized angular MSE values, not the paired objective.
+The original worst 324 variants improved from 3377.96 to 2776.35 MSE (17.8%).
+Selecting the worst 324 variants independently after correction gives 3046.73
+(9.8% below the original worst cohort); P99 fell from 1436.09 to 1143.06.
+The new top-1% error share remains 47.6%, versus 42.3% before correction, because
+the overall error decreased faster than the tail. Raw long-tail concentration
+has not disappeared.
+
+On this fixed validation population, the worst 1% contributed 15.1% of summed
+per-variant angular prediction-gradient norms under raw MSE, versus 0.185% under
+the paired objective. Probe gradient share changed from 96.5% to 18.9%. These are
+gradients with respect to predictions, not encoder parameter gradients or a
+guarantee about every future training batch. The source-local MSE guard was zero
+on this population; its role during training is to penalize probe regressions.
+
+Artifacts are in `runs/diagnostics/fd_repair40000/`: `report.json` records fitting
+and tail metrics; `full_model/summary.json` and `frames.csv` record the complete
+model evaluation; `verification.json` records tensor and cohort equality;
+`gradient_audit.json` records the gradient comparison. Earlier checkpoint-30000
+candidates failed the per-source probe gate and were not published.
+
+The warm-start profile
+`configs/pretraining/local_poc_large_fd_balanced_v4.json` initializes from the
+verified model at `runs/diagnostics/fd_repair40000/model`. This local profile needs
+that generated warm-start artifact. It uses a fresh optimizer, peak learning rate
+0.0002, 303,360 remaining encoder updates, and evaluation batches of 256. The
+original checkpoint-40000 and optimizer were preserved in the v3 output
+directory during migration. Historical model files may subsequently be cleaned
+up; the scratch profile does not require them.
+New run step numbers start at zero; add 40,000 for cumulative encoder updates.
+
+### Retrain from random weights
+
+The launcher defaults to
+`configs/pretraining/local_poc_large_fd_balanced_v4_scratch.json`. This profile
+has no `init_from`, starts all trainable weights and optimizer state afresh, and
+trains for the full 20 epochs in a separate output directory. Start it with:
+
+```bash
+bash scripts/run_pretraining.sh --no-resume
+```
+
+Checkpoints are saved every 1,000 updates, retaining the most recent three in
+the scratch run only. Existing run directories are not cleaned by this profile.
+Its loss statistics live in
+`configs/pretraining/fd_balanced_training_statistics.json`; deleting historical
+model weights does not remove this dependency. These are fixed positive scalar
+scales and source weights estimated from original training episodes during the
+checkpoint-40000 repair, including the training-only probe residual RMS. They
+contain no model parameters or validation statistics. Prepared trajectory caches
+are still required by the data configuration.
+
+The preceding validation table describes the calibrated checkpoint-40000 model.
+A randomly initialized run needs its own validation; those measured improvements
+do not describe the scratch model at initialization.
+
+### Progress bar and resuming
+
+Both local v4 JSON profiles set `disable_tqdm: false`. Trainer reads this setting
+at startup, so changing the file affects the next launch. Initial data loading
+and CUDA compilation can delay the first visible training updates.
+
+To continue an existing run with the progress bar enabled, wait for a complete
+checkpoint, interrupt the current process with `Ctrl+C`, and relaunch:
+
+```bash
+bash scripts/run_pretraining.sh --resume auto
+```
+
+The launcher restores the latest complete checkpoint in the selected profile's
+output directory. Updates after that checkpoint are not restored. Use
+`--no-resume` to start with the selected JSON's initialization: the scratch
+profile initializes randomly, while the warm-start profile loads `init_from`.
+Choose an unused output directory for a separate experiment; disabling resume
+does not clean an existing directory. Launch one training process per allocated
+GPU unless the run was explicitly configured otherwise.

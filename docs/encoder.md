@@ -413,10 +413,10 @@ in its code) with width 512, eight layers, and a 1024-wide feed-forward block.
 | `rigid_body_feature_size`, `actuator_feature_size`, `dynamics_feature_size` | 26, 6, 5 | same | Physics feature widths; must equal `model/physics_schema.py` when Physics Cross Attention is on |
 | `physics_tokenizer_hidden_size` | `None` (= `hidden_size`) | same | Physics tokenizer MLP width |
 | `root_feature_size` | 13 | same | Root features (`model.physics.root_features`) |
-| `dimensionless_physics` | `False` | `False` | Physics features in units of total mass, size and `sqrt(L / g)` ([A3](zero_shot.md#a-targets-and-inputs-that-depend-on-physics-only)); needs `root_features` |
-| `use_morphology_modulation` | `False` | `False` | ModuMorph-style contextual modulation ([D4](zero_shot.md#d-coverage-of-morphologies)) |
+| `dimensionless_physics` | `False` | `False` | Physics features in units of total mass, size and `sqrt(L / g)` ([A3](cross_embodiment.md#a-targets-and-inputs-that-depend-on-physics-only)); needs `root_features` |
+| `use_morphology_modulation` | `False` | `False` | ModuMorph-style contextual modulation ([D4](cross_embodiment.md#d-coverage-of-morphologies)) |
 | `modulation_rank` | `None` (= heads) | same | Rank of the modulation's input-projection correction |
-| `physics_masking` | `False` | `False` | Learned mask embeddings for masked physics modeling ([E3](zero_shot.md#e-robustness-to-wrong-or-missing-specifications)) |
+| `physics_masking` | `False` | `False` | Learned mask embeddings for masked physics modeling ([E3](cross_embodiment.md#e-robustness-to-wrong-or-missing-specifications)) |
 
 Physics Cross Attention always includes one root-body token per robot and
 requires `root_features`; it has no on/off setting.

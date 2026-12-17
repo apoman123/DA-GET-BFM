@@ -707,7 +707,7 @@ class DaGetBfmModel(nn.Module):
         ``mass_matrix``) feeds the mass-matrix attention bias; without one, a
         diagonal matrix from the dynamics features' mass diagonal is used, which
         the normalization turns into the identity (evidence R6,
-        ``docs/zero_shot.md``).
+        ``docs/cross_embodiment.md``).
 
         Args:
             state (StateInputs): State-token and graph inputs from ``state_inputs``.

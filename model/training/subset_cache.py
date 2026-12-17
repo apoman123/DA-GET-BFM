@@ -119,12 +119,16 @@ def _selected_results(
             torch.set_num_threads(previous_threads)
 
 
-def _load_entry(entry: Path, config: dict[str, Any]) -> PhysicsDatasets:
+def _load_entry(
+    entry: Path, config: dict[str, Any], cache_dir: str | Path | None = None,
+) -> PhysicsDatasets:
     """Open fixed subset partitions instead of randomly splitting them again.
 
     Args:
         entry (Path): Complete selected Arrow cache including subset_manifest.json.
         config (dict[str, Any]): Original data settings for histories and collation.
+        cache_dir (str | Path | None): Optional current root for moved base
+            caches; relative paths use the working directory.
 
     Returns:
         PhysicsDatasets: Original record IDs and fixed train/eval cache row views.
@@ -134,7 +138,7 @@ def _load_entry(entry: Path, config: dict[str, Any]) -> PhysicsDatasets:
         ValueError: The manifest/cache layout is inconsistent.
     """
     report = json.loads((entry / "subset_manifest.json").read_text(encoding="utf-8"))
-    store = ProcessedEpisodes(entry)
+    store = ProcessedEpisodes(entry, cache_dir=cache_dir)
     records = store.records()
     history = int(config.get("history_size", 3))
     arguments = (

@@ -8,7 +8,7 @@ the sources it uses at the point of use, and each topic page has its own referen
 [physics features](physics_features.md#references), [encoder](encoder.md#references),
 [dynamics](dynamics.md#references), [physics pretraining](training.md#references),
 [training data](data.md#references), [behavior foundation model](bfm.md#references),
-[zero-shot](zero_shot.md#references), and section 8 of the
+[cross-embodiment research](cross_embodiment.md#references), and section 8 of the
 [proposal](proposal/DA-GET-BFM_proposal_v4.pdf). Licenses and copyright holders of code,
 robot models, datasets, fonts and tools are in
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
@@ -182,7 +182,7 @@ uses per-joint attention in place of those residual MLPs; see
   NeurIPS 2021, pp. 29304–29320, arXiv:2108.13264 (rliable).
 
 The full list for the zero-shot work, with every other method it uses, is in
-[Zero-shot across tasks and embodiments](zero_shot.md#references).
+[Learning and generalization across robot embodiments](cross_embodiment.md#references).
 
 ## BibTeX
 

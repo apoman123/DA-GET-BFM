@@ -8,7 +8,7 @@ DOI 10.1007/s10514-013-9341-4), and its rate equals the net external wrench, con
 forces plus gravity (Dai, Valenzuela & Tedrake, Humanoids 2014, DOI
 10.1109/HUMANOIDS.2014.7041375). The same quantities hold for any robot, which is why
 they are proposed as embodiment-independent auxiliary targets (proposal C3,
-``docs/zero_shot.md``; using them as encoder targets is an unverified hypothesis).
+``docs/cross_embodiment.md``; using them as encoder targets is an unverified hypothesis).
 
 Everything is expressed in the base frame and made dimensionless with the robot's
 total mass ``m``, characteristic length ``L`` and standard gravity ``g`` (dynamic

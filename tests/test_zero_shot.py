@@ -1,4 +1,4 @@
-"""Test the options of the zero-shot proposal (docs/zero_shot.md): A1-A3, B1-B2, C1-C3, D2, D4, E1-E3, G1, R6."""
+"""Test the options of the zero-shot proposal (docs/cross_embodiment.md): A1-A3, B1-B2, C1-C3, D2, D4, E1-E3, G1, R6."""
 
 import json
 import math

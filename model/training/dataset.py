@@ -21,7 +21,7 @@ A JSON data config lists trajectory sources and the observation layout::
       ]
     }
 
-Options of the zero-shot proposal (``docs/zero_shot.md``), all off by default:
+Options of the zero-shot proposal (``docs/cross_embodiment.md``), all off by default:
 
 * ``control_dt`` (A2): one control period for every source. Simulated sources run
   at it (their ``dt``), recorded ones are resampled (``model.training.resampling``).
@@ -837,7 +837,7 @@ def build_physics_datasets(
 
             if manifest["selection"] != load_subset_configuration(subset_config):
                 raise ValueError("Prepared effect cache does not match subset_config")
-        return _load_entry(prepared, config)
+        return _load_entry(prepared, config, cache_dir or config.get("cache_dir"))
     if online_preprocessing is not True and online_preprocessing is not False:
         raise ValueError("online_preprocessing must be a boolean")
     if isinstance(online_cache_mb, bool) or not isinstance(online_cache_mb, int) or online_cache_mb < 1:
@@ -1407,7 +1407,7 @@ class PhysicsDataCollator:
         Dynamics features keep the true model's values except those that depend on
         the perturbed rotor inertia (added to ``M_ii``) and continuous torque (the
         gravity load); link-mass noise does not change them, which is an [H]
-        simplification (``docs/zero_shot.md``).
+        simplification (``docs/cross_embodiment.md``).
         """
         noise = self.settings.spec_noise or {}
         batch, joints = mask.shape

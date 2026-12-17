@@ -1,6 +1,6 @@
 {
   "data_config": "configs/data/local_pretraining_fd_context_v3.json",
-  "cache_dir": "/mnt/e/physics_data",
+  "cache_dir": "/home/apoman123/DA-GET-BFM/physics_data",
   "output_dir": "/mnt/e/DA-GET-BFM/runs/pretraining_large_selected_poc_fd_balanced_v4_scratch",
   "preset": "large",
   "dimensionless_physics": true,
@@ -16,6 +16,7 @@
   "learning_rate": 0.0002,
   "warmup_steps": 100,
   "per_device_train_batch_size": 256,
+  "per_device_eval_batch_size": 128,
   "max_steps": -1,
   "seed": 0,
   "gradient_accumulation_steps": 1,

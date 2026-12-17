@@ -46,8 +46,8 @@ URDF + dynamics ─────────────────► DaGetEnco
 | Contact inference for data without foot sensors (dynamics-consistent subset selection with a confidence) | Done; measured on six real Go1 recordings and four simulated robots ([details](docs/dynamics.md#which-feet-are-down-inferring-contacts)) |
 | 50 Hz deployment (`DaGetBfmPolicy`, CUDA Graphs) | Done; on an RTX 5070 Ti a G1 step takes at most 6.3 ms, 12.6 ms with live tracking, for every encoder size (budget 20 ms; robot communication not included) ([details](docs/bfm.md#inference-latency-at-50-hz)) |
 | Isaac Lab simulation (self-collision, getting up, prioritized motions) | **Written against Isaac Lab 3 and tested with a fake only; never run in Isaac Lab, which needs a GPU** |
-| **Prompting one robot with another's motion** | **B and D are shared, but nothing aligns behaviors across robots yet** ([details](docs/bfm.md#sharing-z-across-robots)); prompts can now be retargeted between robots first ([G3](docs/zero_shot.md#g-zero-shot-at-the-bfm-level)) |
-| Zero-shot proposal v4 ([PDF](docs/proposal/DA-GET-BFM_proposal_v4.pdf)): physics-derived normalization, 50 Hz, dimensionless inputs, structured physics interface, root token, contact and centroidal heads, procedural robots, temperature sampling, mirroring, ModuMorph-style modulation, spec noise, masked physics modeling, test-time adaptation, retargeting, split-level evaluation with bootstrap CIs | **Implemented and unit tested; the root token is always used with Physics Cross Attention. No large training run or ablation yet** ([details](docs/zero_shot.md)) |
+| **Prompting one robot with another's motion** | **B and D are shared, but nothing aligns behaviors across robots yet** ([details](docs/bfm.md#sharing-z-across-robots)); prompts can now be retargeted between robots first ([G3](docs/cross_embodiment.md#g-control-and-prompting-across-embodiments)) |
+| Zero-shot proposal v4 ([PDF](docs/proposal/DA-GET-BFM_proposal_v4.pdf)): physics-derived normalization, 50 Hz, dimensionless inputs, structured physics interface, root token, contact and centroidal heads, procedural robots, temperature sampling, mirroring, ModuMorph-style modulation, spec noise, masked physics modeling, test-time adaptation, retargeting, split-level evaluation with bootstrap CIs | **Implemented and unit tested; the root token is always used with Physics Cross Attention. No large training run or ablation yet** ([details](docs/cross_embodiment.md)) |
 
 ## Installation
 
@@ -198,8 +198,8 @@ pretraining, or `--encoder_size`, `--actor_size`, `--forward_size`, and
 
 Sources with the same `robot` name are one robot, so real and synthetic trajectories
 combine. Expert sources teach the policy; all sources tune the encoder through the physics
-losses. The encoder checkpoint must use the same `joint_features` and `history_size`. See
-[Training](docs/bfm.md#training-online-off-policy-fb-cpr).
+losses. Match the encoder checkpoint's `joint_features`, `history_size`, and
+`dimensionless_inputs`. [FB-CPR training and inference](docs/reinforcement_learning.md)
 
 ## Documentation
 
@@ -211,7 +211,8 @@ losses. The encoder checkpoint must use the same `joint_features` and `history_s
 | [Physics pretraining](docs/training.md) | How dynamics is learned without torque labels, the seven tasks, label sources, training commands, TensorBoard, data config format |
 | [Training data](docs/data.md) | MuJoCo ground contact, automatic configs, dataset converters, recommended datasets |
 | [Behavior foundation model](docs/bfm.md) | Actor, critics, B, and D; RL training; torque limits; physics replay; deployment; open questions |
-| [Zero-shot across tasks and embodiments](docs/zero_shot.md) | The proposal v4 options, their evidence, configs, training and evaluation; the [proposal PDF](docs/proposal/DA-GET-BFM_proposal_v4.pdf) |
+| [Reinforcement learning](docs/reinforcement_learning.md) | FB-CPR objectives, shared policy architecture, training loop, and prompt-to-action inference |
+| [Learning and generalization across robot embodiments](docs/cross_embodiment.md) | Physics transfer, multi-robot training, retargeting, adaptation, and held-out evaluation |
 | [Development notes](docs/development.md) | Full repository layout, test coverage, validation results, limitations, CI |
 | [References and credits](docs/references.md) | What comes from whom, the main references with all authors, BibTeX |
 | [Module notes](model/README.md) | Technical notes on the encoder code |

@@ -3,6 +3,8 @@
 [← Back to the README](../README.md)
 
 The FB-CPR networks on the DA-GET encoder, how they train across robots in Isaac Lab, and what is still open.
+For a walkthrough of the objectives, training loop, and prompt-to-action flow,
+see [Reinforcement learning](reinforcement_learning.md).
 
 ## Contents
 
@@ -61,13 +63,14 @@ state tokens ─► state adapter ───┤
 | Forward map `F(s, a, z)` | Residual MLP, ensemble of 2, `z_dim` outputs | `DaGetForwardMap`: each joint token gets its own action, cross-attends to latent tokens, then the joints are pooled; ensemble of `num_parallel` |
 | Critic, aux critic `Q(s, a, z)` | Same as F with one output | `DaGetForwardMap(config, 1)` |
 
-For state-only inputs, the adapter preserves privileged features. Expert
-records provide each joint's mass diagonal but not the full joint-space inertia
-matrix, so state encoding uses a diagonal matrix for the shared encoder's mass
-bias. Policy observations continue to use their full mass matrix.
-This changes B and D parameter shapes, so RL checkpoints made with their old
-separate encoders need a new BFM training run. Pretrained DA-GET encoder
-checkpoints remain usable.
+For state-only inputs, the adapter preserves privileged features. The observer
+computes a full joint-space mass matrix for both expert and simulated states.
+State encoding uses the diagonal from the dynamics features when the caller
+omits the full matrix. [Mass matrix in the state path](cross_embodiment.md#r6-fix)
+
+The move from separate encoders to a shared encoder changed B and D parameter
+shapes. RL checkpoints from the separate-encoder architecture require a new BFM
+training run. Pretrained DA-GET encoder checkpoints can initialize that run.
 
 In BFM-Zero's published training configuration, actor, F, and both critics
 use **separate** residual networks with the same 2048-wide, six-layer setting.

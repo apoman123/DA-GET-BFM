@@ -8,3 +8,4 @@ runs/
 /data/
 MUJOCO_LOG.TXT
 *.ipynb
+physics_data/

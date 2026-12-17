@@ -46,7 +46,7 @@ E. Cross-embodiment action effect: ``D_effect(H, a_t)`` predicts, for each
 All per-joint losses are averaged over the valid joints of each sample first
 (``1/N_e``) and then over samples, so robots with many joints do not dominate.
 
-Options of the zero-shot proposal (``docs/zero_shot.md``), all off by default:
+Options of the zero-shot proposal (``docs/cross_embodiment.md``), all off by default:
 
 * ``head_type`` (B1): ``mixer`` (the heads above), ``linear`` (the structured
   physics interface ``DaGetPhysicsInterface``: tasks B, C, R and R^-1 become linear

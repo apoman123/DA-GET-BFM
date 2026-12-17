@@ -263,3 +263,84 @@ def test_column_overlay_preserves_base_views_and_pickling(tmp_path: Path) -> Non
     )
     assert restored.scalar(0, "dt") == pytest.approx(0.02)
     assert not restored._read_windows
+
+
+@pytest.mark.parametrize("move_overlays", [False, True])
+def test_moved_overlay_chain(tmp_path: Path, move_overlays: bool) -> None:
+    """Read inherited and overridden columns after relocating cached data.
+
+    Args:
+        tmp_path (Path): Temporary cache roots within the workspace.
+        move_overlays (bool): Move the entire chain when true, or just its base.
+
+    Returns:
+        None: Verifies recursive resolution, frame values, split views, pickling,
+        unchanged metadata, and actionable errors for missing dependencies.
+    """
+    original = tmp_path / "original"
+    relocated = tmp_path / "relocated"
+    relocated.mkdir()
+    for name, column, value, base in (
+        ("base", "original", 1.0, None),
+        ("effect", "repaired", 2.0, "base"),
+        ("context", "context", 3.0, "effect"),
+    ):
+        entry = original / name
+        writer = EpisodeWriter(entry)
+        writer.add(0, {
+            "applied_torque": torch.zeros(4, 1, 2),
+            column: torch.full((4, 2), value),
+        })
+        writer.close([])
+        if base is not None:
+            metadata_path = entry / "episodes.json"
+            metadata = json.loads(metadata_path.read_text())
+            metadata["base_cache"] = str(original / base)
+            metadata_path.write_text(json.dumps(metadata))
+    before = (original / "effect" / "episodes.json").read_text()
+    (original / "base").rename(relocated / "base")
+    if move_overlays:
+        (original / "effect").rename(relocated / "effect")
+        (original / "context").rename(relocated / "context")
+    overlay_root = relocated if move_overlays else original
+    store = ProcessedEpisodes(
+        overlay_root / "context", cache_dir=None if move_overlays else relocated
+    )
+    restored = pickle.loads(pickle.dumps(store.subset([0])))
+    frames = restored.frames(0, 1, 3, ["original", "repaired", "context"])
+    for column, value in (("original", 1.0), ("repaired", 2.0), ("context", 3.0)):
+        torch.testing.assert_close(frames[column], torch.full((2, 2), value))
+    assert (overlay_root / "effect" / "episodes.json").read_text() == before
+    (relocated / "base" / "complete").unlink()
+    with pytest.raises(FileNotFoundError, match="Move the complete base entry"):
+        ProcessedEpisodes(overlay_root / "context", cache_dir=relocated)
+
+
+def test_overlay_prefers_configured_base(tmp_path: Path) -> None:
+    """Use the configured cache root even when the recorded base still exists.
+
+    Args:
+        tmp_path (Path): Temporary workspace-local original and replacement roots.
+
+    Returns:
+        None: Verifies that the cache root override controls which base is read.
+    """
+    for root, value in (("original", 1.0), ("replacement", 99.0)):
+        writer = EpisodeWriter(tmp_path / root / "base")
+        writer.add(0, {
+            "applied_torque": torch.zeros(2, 1, 1),
+            "original": torch.full((2, 1), value),
+        })
+        writer.close([])
+    patch = tmp_path / "patch"
+    writer = EpisodeWriter(patch)
+    writer.add(0, {"applied_torque": torch.zeros(2, 1, 1)})
+    writer.close([])
+    metadata_path = patch / "episodes.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["base_cache"] = str(tmp_path / "original" / "base")
+    metadata_path.write_text(json.dumps(metadata))
+    store = ProcessedEpisodes(patch, cache_dir=tmp_path / "replacement")
+    torch.testing.assert_close(
+        store.frames(0, 0, 2, ["original"])["original"], torch.full((2, 1), 99.0)
+    )

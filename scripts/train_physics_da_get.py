@@ -139,7 +139,7 @@ class ModelArguments:
     motor_weight: float = 1.0
     effect_weight: float = 1.0
     init_from: str | None = field(default=None, metadata={"help": "Pretrained checkpoint to continue from."})
-    # Options of the zero-shot proposal (docs/zero_shot.md).
+    # Options of the zero-shot proposal (docs/cross_embodiment.md).
     dimensionless_physics: bool = field(default=False, metadata={"help": "A3: physics features in units of m, L, sqrt(L/g)."})
     topology_bias: str = field(
         default="get", metadata={"help": "D4: 'get' (GET-Zero structural bias), 'none', or 'modulation' (ModuMorph-style)."}

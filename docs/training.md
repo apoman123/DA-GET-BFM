@@ -330,7 +330,12 @@ uv run python scripts/prepare_fd_context.py \
 
 This preserves all selected raw IDs, labels, and train/eval partitions. The
 context cache depends on the effect-v2 overlay and its original base cache;
-retain both. Legacy replay files did not store randomized ground friction, so
+retain both. If you move the base cache, keep its directory name and set the
+training JSON's `cache_dir` to its new parent directory. For prepared caches,
+each overlay first tries the same directory name under `cache_dir`, then its
+recorded base path, then beside the overlay. This also supports moving an entire
+overlay chain together without rewriting its metadata.
+Legacy replay files did not store randomized ground friction, so
 the upgrade marks it unknown. New ground simulations record the actual friction
 and geometry. The new training output is
 `runs/pretraining_large_selected_poc_fd_context_v3`, separate from earlier runs.
@@ -1643,7 +1648,7 @@ here. Datasets and robot models are cited in [Training data](data.md#references)
 | `zero_shot.json` | `sampling_alpha` 0.3 (0.2 is the alternative) | XLM-R samples languages with α = 0.3 (Conneau et al., ACL 2020); Arivazhagan et al. (2019) use temperature T = 5, i.e. α = 0.2 |
 | `zero_shot.json` | `spec_noise` ranges | This repository's `DEFAULT_RANDOMIZATION` ranges (`model/training/sources.py`), not a paper's |
 | `zero_shot.json` | procedural `count` 100 per family | Ai et al. (CoRL 2025): "for quadrupeds and hexapods, performance saturates around 100 training embodiments" |
-| `zero_shot.json` | procedural morphology ranges | GenLoco (Feng et al., CoRL 2022) and Ai et al. (CoRL 2025), see `model/morphology.py` and [the zero-shot references](zero_shot.md#references) |
+| `zero_shot.json` | procedural morphology ranges | GenLoco (Feng et al., CoRL 2022) and Ai et al. (CoRL 2025), see `model/morphology.py` and [the zero-shot references](cross_embodiment.md#references) |
 | every `synthetic` and `mujoco` source | `randomization` defaults | Dynamics randomization (Peng et al., ICRA 2018); the ranges are this repository's |
 | `ground_contact.json`, `zero_shot.json` | `nominal_pose`, `contact_geometry` | Set in this repository; no source is given |
 | `g1_wbt_floating.json`, `g1_hub_plus_synthetic.json` | `actuator_defaults` (`kp` 80, `kd` 2; `kp` 60, `kd` 1.5) | Set in this repository; no source is given |
@@ -1967,8 +1972,12 @@ trains for the full 20 epochs in a separate output directory. Start it with:
 bash scripts/run_pretraining.sh --no-resume
 ```
 
-Checkpoints are saved every 1,000 updates, retaining the most recent three in
-the scratch run only. Existing run directories are not cleaned by this profile.
+Checkpoint frequency and retention follow `save_steps` and `save_total_limit`
+in the selected JSON. With `save_total_limit` omitted, all saved checkpoints are
+retained. Read the current JSON when checking these settings; local overrides
+can change both values. Checkpoints are written under its configured
+`output_dir`, which can be outside the repository. Existing run directories are
+not cleaned by starting this profile.
 Its loss statistics live in
 `configs/pretraining/fd_balanced_training_statistics.json`; deleting historical
 model weights does not remove this dependency. These are fixed positive scalar
@@ -2001,3 +2010,44 @@ profile initializes randomly, while the warm-start profile loads `init_from`.
 Choose an unused output directory for a separate experiment; disabling resume
 does not clean an existing directory. Launch one training process per allocated
 GPU unless the run was explicitly configured otherwise.
+
+### Validation timing and checkpoint waits
+
+The inherited Trainer option is `eval_on_start` (default `false`); this entry
+point has no `eval_first` alias. Set it in the training JSON to run the complete
+validation pass before the first optimizer update of a launch, including a
+launch that resumes from a checkpoint. It keeps the normal `eval_strategy` and
+`eval_steps` schedule. For example:
+
+```json
+{
+  "per_device_eval_batch_size": 128,
+  "eval_on_start": true
+}
+```
+
+Merge these fields into the existing JSON. `per_device_eval_batch_size` controls
+validation independently of the training batch size; `eval_on_start` evaluates
+the full selected validation split, not just one batch. Both options are read
+at startup.
+
+Trainer validation evaluates the complete selected evaluation split and all
+enabled task losses. It covers more states than the eligible-base-only FD
+diagnostic. For the current local subset, 271,464 states at evaluation batch
+size 256 require 1,061 batches. Robot joint counts and batch shapes can change
+across that sequence, so progress need not advance at a constant rate.
+
+The single-GPU FP32 evaluation path caches at most two CUDA Graph input shapes.
+A cache miss runs three warmup forwards and one capture before replay. This can
+cause local pauses at shape changes. It does not establish the cause of a
+whole-pass slowdown: compare `eval/runtime`, `eval/samples_per_second`, and
+`eval/steps_per_second` between completed passes, and inspect GPU/worker activity
+while a pause occurs. High GPU utilization or little free VRAM alone does not
+identify the slow operator or establish memory paging.
+
+When evaluation and saving are scheduled at the same update, the installed
+Trainer performs evaluation before saving the checkpoint. A long validation
+can therefore delay the checkpoint for that update. Interrupting at that point
+does not persist updates since the preceding complete checkpoint. Changing JSON
+batch sizes or evaluation options affects a subsequent launch, not a process
+that already read its arguments.

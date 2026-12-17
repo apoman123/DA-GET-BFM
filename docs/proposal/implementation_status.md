@@ -1,6 +1,6 @@
 # 附錄:實作對照(branch `feature/proposal-v4`)
 
-本附錄記錄 proposal v4 每一項在 repo 中的實作位置、設定方式與測試。啟用 Physics Cross Attention 時一律加入 root token;其餘選項依各自預設值。英文的完整說明在 `docs/zero_shot.md`。
+本附錄記錄 proposal v4 每一項在 repo 中的實作位置、設定方式與測試。啟用 Physics Cross Attention 時一律加入 root token;其餘選項依各自預設值。英文的完整說明在 `docs/cross_embodiment.md`。
 
 **重要限制**:開發機沒有 GPU,因此**沒有跑任何大規模訓練或 ablation**。所有 [H] 項目都還沒有被證實或否定。目前的驗證是單元測試,加上 CPU 上的端到端 smoke run(極小模型、幾個 step)。
 

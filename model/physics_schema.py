@@ -51,7 +51,7 @@ ACTUATOR_MODES = ("torque", "position", "velocity", "passive", "thrust")
 STANDARD_GRAVITY = 9.80665  # m/s^2, conventional value of g_n (3rd CGPM 1901, Declaration 2)
 # Median total mass and characteristic length of the four robots measured at their
 # standing poses (Go1 13.1 kg / 0.31 m, G1 33.3 kg / 0.77 m with g1_29dof_rev_1_0.urdf,
-# ANYmal D 57.0 kg / 0.55 m, H1 59.3 kg / 1.00 m; docs/zero_shot.md, evidence R9).
+# ANYmal D 57.0 kg / 0.55 m, H1 59.3 kg / 1.00 m; docs/cross_embodiment.md, evidence R9).
 REFERENCE_MASS = 45.15
 REFERENCE_LENGTH = 0.66
 
@@ -149,7 +149,7 @@ DYNAMICS_FEATURES: tuple[PhysicsFeature, ...] = (
 )
 
 # One token per robot: the root body (the base link and everything fixed to it) and
-# the robot's absolute size. Proposal C1 (docs/zero_shot.md): the encoder otherwise
+# the robot's absolute size. Proposal C1 (docs/cross_embodiment.md): the encoder otherwise
 # never sees the base's inertia (rigid-body features describe each joint's child body).
 ROOT_FEATURES: tuple[PhysicsFeature, ...] = (
     PhysicsFeature("root_mass", "m_0", "kg", "root", 0.01, MASS),

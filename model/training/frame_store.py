@@ -290,6 +290,39 @@ def entry_complete(path: str | Path) -> bool:
     return marker.exists() and marker.read_text().strip() == FORMAT
 
 
+def _resolve_base_cache(path: Path, reference: str, cache_dir: str | Path | None) -> Path:
+    """Locate an overlay's base after a cache directory has moved.
+
+    Args:
+        path (Path): Overlay directory containing the base reference.
+        reference (str): Base directory path recorded in episodes.json.
+        cache_dir (str | Path | None): Optional current cache root, relative to
+            the working directory when not absolute.
+
+    Returns:
+        Path: Complete entry with the same name under cache_dir, or the recorded
+        entry or a sibling of the overlay. Metadata is left unchanged.
+
+    Raises:
+        FileNotFoundError: No candidate has a valid completion marker.
+        OSError: A completion marker cannot be read.
+    """
+    original = Path(reference)
+    candidates = []
+    if cache_dir is not None:
+        candidates.append(Path(cache_dir) / original.name)
+    candidates.append(original)
+    candidates.append(path.parent / original.name)
+    for candidate in candidates:
+        if entry_complete(candidate):
+            return candidate
+    searched = ", ".join(str(candidate) for candidate in candidates)
+    raise FileNotFoundError(
+        f"Base cache for {path} is unavailable; searched: {searched}. "
+        "Move the complete base entry into cache_dir, or restore its recorded path."
+    )
+
+
 class _Shards:
     """Memory-mapped Arrow tables of a cache entry.
 
@@ -445,7 +478,10 @@ class ProcessedEpisodes(Sequence):
         _merged_layouts (dict[int, dict]): Cached union of base/overlay layouts.
     """
 
-    def __init__(self, path: str | Path, ids: Sequence[int] | None = None, _shared: tuple | None = None) -> None:
+    def __init__(
+        self, path: str | Path, ids: Sequence[int] | None = None,
+        _shared: tuple | None = None, *, cache_dir: str | Path | None = None,
+    ) -> None:
         """Open an Arrow-backed episode view without loading full tensor columns.
 
         Args:
@@ -453,12 +489,15 @@ class ProcessedEpisodes(Sequence):
             ids (Sequence[int] | None): Optional global episode IDs; all by default.
             _shared (tuple | None): Internal metadata, shard maps, and optional
                 base store reused by split views; None opens the cache metadata.
+            cache_dir (str | Path | None): Optional current cache root to search
+                for moved bases by directory name, through every overlay layer.
+                This root takes precedence, followed by recorded paths and siblings.
 
         Returns:
             None: Opens metadata and initializes empty lazy and batch-read caches.
 
         Raises:
-            FileNotFoundError: The path is not a complete processed cache.
+            FileNotFoundError: The path or a required base cache is unavailable.
             ValueError: Overlay and base episode counts do not match.
             OSError: Metadata or an Arrow shard cannot be opened.
         """
@@ -470,8 +509,12 @@ class ProcessedEpisodes(Sequence):
             _shared = (meta, _Shards(self.path, int(meta["shards"])))
         self._meta_all, self._shards = _shared[:2]
         base_path = self._meta_all.get("base_cache")
-        self._base: ProcessedEpisodes | None = (_shared[2] if len(_shared) > 2 else ProcessedEpisodes(base_path)
-                      if base_path else None)
+        self._base: ProcessedEpisodes | None = None
+        if len(_shared) > 2:
+            self._base = _shared[2]
+        elif base_path:
+            resolved = _resolve_base_cache(self.path, base_path, cache_dir)
+            self._base = ProcessedEpisodes(resolved, cache_dir=cache_dir)
         if self._base is not None and len(self._base) != len(self._meta_all["episodes"]):
             raise ValueError("Overlay and base cache must have identical episode order/count")
         self._merged_layouts: dict[int, dict[str, Any]] = {}

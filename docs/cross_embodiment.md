@@ -1,15 +1,15 @@
-# Zero-shot across tasks and embodiments
+# Learning and generalization across robot embodiments
 
 [← Back to the README](../README.md)
 
 This page describes how the repository implements the research proposal
 [DA-GET-BFM Proposal v4](proposal/DA-GET-BFM_proposal_v4.pdf) (Traditional Chinese;
 Markdown source in [proposal/DA-GET-BFM_proposal_v4.md](proposal/DA-GET-BFM_proposal_v4.md)).
-The goal is the README title: a **dynamics-aware cross-embodiment behavior foundation
-model with zero-shot capabilities**. Zero-shot has two meanings here:
-
-- **Task zero-shot**: goal, tracking and reward prompts without retraining (BFM-Zero).
-- **Embodiment zero-shot**: control of robots that were never trained on.
+The project uses a shared dynamics-aware encoder and a shared policy for robots
+with different joint counts, topology, and actuator specifications. The work
+spans physics pretraining, multi-robot policy training, cross-robot prompting,
+adaptation, and evaluation. [The DA-GET encoder](encoder.md) ·
+[FB-CPR training and inference](reinforcement_learning.md)
 
 The root token is always present when Physics Cross Attention is enabled. Other
 proposal options keep their documented defaults. Each item is labelled with its
@@ -20,6 +20,7 @@ ablation that tests them and are not claimed to help until that ablation is run.
 ## Contents
 
 - [Status](#status)
+- [What transfers across robots](#what-transfers-across-robots)
 - [Evidence measured in this repository](#evidence-measured-in-this-repository)
 - [Options by proposal item](#options-by-proposal-item)
 - [Configs](#configs)
@@ -31,10 +32,12 @@ ablation that tests them and are not claimed to help until that ablation is run.
 
 ## Status
 
-Everything listed is implemented and unit tested on CPU. **No large-scale training run
-or ablation has been done**: there is no GPU in the development machine, so none of the
-[H] items has been confirmed or refuted, and the evaluation scripts have only run on
-tiny smoke-test models.
+The components below have implementation and unit-test coverage. The documented
+physics checkpoint diagnostics measure encoder and physics-head behavior. The
+BFM pipeline has short MuJoCo runs and simulator adapter tests. The proposal's
+large-scale cross-embodiment RL training, split-level policy evaluation, and
+controlled ablations remain open. [Physical model validation](training.md#local-validation-at-checkpoint-40000) ·
+[Repository status](../README.md#status)
 
 | Item | Where | Tests |
 |---|---|---|
@@ -61,6 +64,25 @@ tiny smoke-test models.
 | G3 cross-embodiment prompts by retargeting | `model/rl/retarget.py`, `scripts/retarget_motion.py` | `tests/test_retarget.py` |
 | R6 full mass matrix in the state path of B and D | `model/rl/observation.py`, `buffers.py`, `modeling_bfm.py`, `deployment.py` | `tests/test_zero_shot.py` |
 | Zero-shot evaluation by split level, with bootstrap CIs | `model/evaluation/`, `scripts/evaluate_zero_shot.py`, `configs/splits/zero_shot.json` | `tests/test_evaluation.py` |
+
+## What transfers across robots
+
+| Experiment | Shared components and evidence to collect |
+| --- | --- |
+| Physics transfer | Reuse the DA-GET encoder and physics heads with the target robot's URDF and actuator data. Evaluate physical predictions on held-out robot data using FK, FD, response, and other label-specific metrics. |
+| Multi-robot policy learning | Train one model on several robots. Each robot contributes its own simulated transitions and expert windows. Evaluate task performance per robot to measure how well the policy covers the training morphologies. |
+| Task zero-shot | Keep the trained policy fixed and provide a new goal, motion, or reward-derived `z`. Evaluate it on held-out tasks or reference motions. |
+| Embodiment zero-shot | Keep the model fixed and provide the held-out robot's graph, actuator specifications, and observation history. Track which robot specifications were seen during physics pretraining and RL so each result has a clear holdout boundary. |
+| Cross-robot prompting | Retarget a source robot's motion into the target robot's state space, then compute the prompt with the target observer. Report the source–target pair and identify whether the target robot was held out from training. |
+| Test-time adaptation | Fit the encoder's LoRA adapters using new-robot physics supervision. Compare performance before and after adaptation on the same held-out evaluation data, and report the adaptation budget separately. |
+
+Physics pretraining can cover robot families and control modes beyond the
+position-controlled robots in the BFM experiment. On the BFM side, the encoder,
+actor, B, D, F, and critics share weights across robots. Per-joint tokens and
+masking allow different joint counts, while each robot supplies its own model
+of feasible control targets. FB matching and prompt relabeling use states of the
+same robot. Directly transferring a `z` across robots would require evidence
+that their behavior embeddings align. [Shared policy architecture and data flow](reinforcement_learning.md#model-architecture-and-observations)
 
 ## Evidence measured in this repository
 
@@ -203,7 +225,7 @@ physics losses with L2-SP or LwF against drift, and stops early on the new robot
 synthetic validation split. Using PAD-style self-supervised adaptation for an embodiment
 shift is [H].
 
-### G. Zero-shot at the BFM level
+### G. Control and prompting across embodiments
 
 **G1.** `action_scale` may map families to `sigma` (`default` for the rest).
 `gain_mode: "mass"` with `kp_per_kg` sets `K_p ∝ m` as GenLoco does; take `kp_per_kg` from a
@@ -217,9 +239,12 @@ on hundreds of morphologies has no precedent ([H]).
 **G3.** `model/rl/retarget.py` retargets a motion between robots with corresponding keypoints
 and inverse kinematics as Peng et al. (RSS 2020) do, size scaling, and a
 damped-least-squares solver (Wampler 1986; Nakamura & Hanafusa 1986) with Sugihara's
-(2011) damping. A prompt from
-robot A is retargeted to robot B and then used with BFM-Zero's tracking or goal inference
-unchanged.
+(2011) damping. Provide source–target link correspondences, solve for target joint
+angles and base poses, then build target-robot state tokens from the result.
+The target robot's backward map reads those tokens for goal or tracking
+inference. IK fits keypoint geometry, so check fit residuals, joint limits,
+and rollout performance on the target robot. [Retargeting tool](../scripts/retarget_motion.py) ·
+[Prompt and control pipeline](reinforcement_learning.md#inference-and-control-workflow)
 
 ### R6 fix
 
@@ -245,8 +270,19 @@ diagonal only when a caller gives none.
    are tuned on the validation split only. Loss weights start at 1 (the repo default);
    uncertainty weighting (Kendall et al. 2018) and GradNorm (Chen et al. 2018) are the
    alternatives to compare.
-3. **RL:** `uv run python scripts/train_bfm.py --data_config configs/rl/zero_shot_procedural.json --encoder_checkpoint <run>`,
-   with BFM-Zero's hyperparameters (`docs/bfm.md`).
+3. **RL.** Train a shared FB-CPR policy initialized from the encoder run. The
+   procedural data profile uses MuJoCo and matches the dimensionless pretraining
+   inputs. From the repository root, set `ENCODER_RUN` to the pretraining output
+   or a compatible `from_pretrained` checkpoint. The example uses a separate
+   output directory for the policy. [Run settings and checkpoints](reinforcement_learning.md#running-training-and-reading-results)
+
+   ```bash
+   uv run python scripts/train_bfm.py \
+     --data_config configs/rl/zero_shot_procedural.json \
+     --encoder_checkpoint "$ENCODER_RUN" \
+     --output_dir runs/bfm_procedural --simulator mujoco
+   ```
+
 4. **Test-time adaptation** of an unseen robot: `uv run python scripts/adapt_da_get.py --checkpoint <run> --urdf <robot.urdf> ...`.
 
 ## Evaluation
@@ -260,11 +296,45 @@ diagonal only when a caller gives none.
 - **Where the physics lives** (B0): see above; counterfactual checks compare the change of
   the predicted operator after a link-mass change with the analytic change from
   `constrained_response` (`model/evaluation/counterfactual.py`).
-- **BFM, both zero-shots** (`scripts/evaluate_zero_shot.py`): tracking MPJPE and EMD, goal
-  MPJPE, getting-up rate per level, zero-shot and after adaptation.
+- **BFM policy** (`scripts/evaluate_zero_shot.py`): tracking MPJPE and EMD, tracking
+  fall fraction, goal MPJPE, and getting-up rate per level. The script loads saved
+  BFM runs in MuJoCo and evaluates their policies with deterministic actions.
 - **Statistics** (`model/evaluation/statistics.py`): several seeds, IQM and stratified
   bootstrap confidence intervals with the robot as the unit (Agarwal et al. 2021). Scaling
   results are reported as trends; no power law is assumed.
+
+### Run a held-out policy evaluation
+
+Prepare a data config of expert motions for each level to evaluate. Each motion
+must be expressed on the robot that will execute it, either from recordings or
+after retargeting. Supply held-out episodes explicitly for L0, because the
+trainer's periodic evaluation samples from its training motion collection.
+L1–L3 generator specifications in the manifest still need robot assets and
+motions. L4 refers to real robot models, which this evaluator runs in simulation.
+[Split manifest](../configs/splits/zero_shot.json) ·
+[Evaluator](../scripts/evaluate_zero_shot.py)
+
+Set `BFM_RUN` to a directory with `checkpoint.pt` and `encoder/`, and set
+`EVAL_L0` and `EVAL_L4` to the prepared level configs. Pass the actual RL data
+config used for that checkpoint as `RL_TRAIN_DATA`. Repeat `--checkpoint` for
+additional seeds and `--level-data-config` for additional levels.
+
+```bash
+uv run python scripts/evaluate_zero_shot.py \
+  --checkpoint "$BFM_RUN" --split-manifest configs/splits/zero_shot.json \
+  --training-data-config "$RL_TRAIN_DATA" \
+  --level-data-config "L0=$EVAL_L0" --level-data-config "L4=$EVAL_L4" \
+  --split test --output runs/cross_embodiment_eval.json
+```
+
+The report lists skipped and missing robots, training-config violations, and
+robot-level confidence intervals. It reports gaps to L0 when both levels have
+scores. Audit the encoder pretraining data separately, since the script checks
+only the training config it receives. For example, H1 is an L4 robot in the
+manifest, but the Go1/H1 RL smoke configuration trains on it. The tracking and
+goal errors use the L2 norm across joints, so values across different joint
+counts also reflect the dimensions of the position vector. Use the per-robot
+and aggregate results together. [RL evaluation metrics](reinforcement_learning.md#logging-evaluation-and-resuming-training)
 
 ## Unverified hypotheses
 

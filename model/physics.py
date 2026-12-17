@@ -325,7 +325,7 @@ def root_features(graph: EmbodimentGraph) -> torch.Tensor:
 
     The root body is the base link with every link fixed to it; its inertia is about
     its own center of mass in the root frame. ``m`` and ``L`` are the robot's total
-    mass and characteristic length (proposal C1 and A3, ``docs/zero_shot.md``).
+    mass and characteristic length (proposal C1 and A3, ``docs/cross_embodiment.md``).
 
     Args:
         graph (EmbodimentGraph): Robot.
